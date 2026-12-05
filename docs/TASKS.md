@@ -1,0 +1,56 @@
+# Plano de implementação
+
+Estado inicial em 5 de dezembro de 2026. A documentação de planejamento está concluída. As tarefas de implementação estão pendentes. Marcar uma tarefa após verificar o resultado descrito e vincular a evidência da entrega. Os critérios de saída de cada fase estão no [roadmap](../ROADMAP.md).
+
+## F0 — Definição
+
+- [x] F0.1 Derivar objetivos, usuários, escopo e cenários de aceite da especificação no [PRD](PRD.md).
+- [x] F0.2 Registrar [regras de compatibilidade e segurança](RULES.md), [arquitetura proposta](ARCHITECTURE.md) e [fluxos de negócio](DESIGN.md).
+- [x] F0.3 Ordenar as entregas, registrar dependências e iniciar este quadro.
+
+## F1 — Fundação
+
+- [ ] F1.1 Criar módulo e servidor Go, validar variáveis, conexão e porta.
+- [ ] F1.2 Subir PostgreSQL 17 via Compose, aplicar migrations em banco limpo e preparar integração com banco real.
+- [ ] F1.3 Implementar raiz, erros HTTP, CORS, limite global, Swagger e geração de OpenAPI. Verificar as rotas e os middlewares por HTTP.
+- [ ] F1.4 Obter contrato de referência para comparação e esclarecer detalhes não definidos em texto, incluindo transporte da revisão e respostas por rota.
+
+## F2 — Identidade
+
+- [ ] F2.1 Migrar usuários, tokens e famílias. Provisionar OWNER local e verificar unicidade de email.
+- [ ] F2.2 Implementar login, refresh e logout. Testar origem, cookie, rotação concorrente, prazos e revogação.
+- [ ] F2.3 Implementar identificação opcional/obrigatória e autorização por rota. Testar criação/listagem de equipe, perfis e erro de duplicidade.
+
+## F3 — Catálogo
+
+- [ ] F3.1 Migrar categorias e produtos e testar vínculo obrigatório e exclusão de categoria com produto.
+- [ ] F3.2 Implementar escrita administrativa, conversão monetária, disponibilidade e remoção lógica.
+- [ ] F3.3 Implementar leitura de categorias e produtos, filtros e metadados de paginação. Verificar visibilidade por perfil.
+
+## F4 — Pedidos
+
+- [ ] F4.1 Migrar pedidos e itens. Implementar criação pública, snapshots e tracking. Testar limites, produtos removidos e alteração posterior de preço.
+- [ ] F4.2 Implementar fila, detalhe e transições individuais condicionais. Verificar permissões, horários e conflitos concorrentes.
+- [ ] F4.3 Implementar dois resumos e testar janela de São Paulo, fila global, cancelados, médias e contagem por garçom.
+
+## F5 — Visitas
+
+- [ ] F5.1 Migrar mesas, contas, sessões, participantes, cestas e vínculos de pedidos. Verificar índices únicos de visita e compatibilidade com pedidos avulsos já persistidos.
+- [ ] F5.2 Implementar criação, consulta com filtros, desativação, rotação, resolução e exclusão lógica de mesa. Testar invalidação do QR.
+- [ ] F5.3 Implementar ingresso e leitura compartilhada. Testar primeiros ingressos simultâneos, escopo do token e revisão obsoleta.
+- [ ] F5.4 Implementar edição da cesta, observação e saída. Verificar limites, limpeza e isolamento entre participantes.
+- [ ] F5.5 Implementar envio individual, alias e cancelamento pelo criador. Testar rollback, cesta alheia preservada e cancelamento após início do preparo recusado.
+
+## F6 — Contas
+
+- [ ] F6.1 Implementar consulta operacional e aprovação/cancelamento em lote. Disputar transições e verificar rollback integral em conflito.
+- [ ] F6.2 Implementar conta pública e do garçom. Conferir filtros de linhas, totais em centavos, representação JSON segura e separação de homônimos.
+- [ ] F6.3 Implementar solicitação, fila e fechamento por WAITER. Testar cestas não vazias, bloqueio de envio, congelamento de total e disputa de fechamento.
+- [ ] F6.4 Abrir nova visita na mesma mesa e verificar isolamento e consulta da conta anterior com o token correspondente.
+
+## F7 — Entrega
+
+- [ ] F7.1 Consolidar seed repetível e executar exemplos HTTP dos fluxos completos.
+- [ ] F7.2 Comparar OpenAPI e contratos HTTP com a referência. Resolver divergências de payload, códigos de erro, headers, permissões e visibilidade.
+- [ ] F7.3 Executar verificações Go, testes de integração e concorrência e registrar evidência dos critérios A1–A7.
+- [ ] F7.4 Validar build, migrations e inicialização do binário com instalação limpa e atualização de uma base com histórico.
