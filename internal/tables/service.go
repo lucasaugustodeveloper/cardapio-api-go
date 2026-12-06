@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/auth"
+	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/money"
 	orderdomain "github.com/lucasaugustodeveloper/cardapio-api-go/internal/orders"
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/tokens"
 )
@@ -29,6 +30,8 @@ var (
 	ErrEmptyBasket             = errors.New("participant basket is empty")
 	ErrForbidden               = errors.New("table operation is forbidden")
 	ErrBatchConflict           = errors.New("table order batch conflicted")
+	ErrBasketNotEmpty          = errors.New("active table baskets are not empty")
+	ErrCloseRequestRequired    = errors.New("table account has no close request")
 )
 
 var tableUUIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -127,6 +130,368 @@ type SentOrder struct {
 	orderdomain.CreatedOrder
 	Revision  int  `json:"revision"`
 	Confirmed bool `json:"confirmed,omitempty"`
+}
+
+type AccountView struct {
+	AccountID      string                  `json:"accountId"`
+	TableID        string                  `json:"tableId"`
+	SessionID      string                  `json:"sessionId"`
+	Status         string                  `json:"status"`
+	TotalCents     money.AccountTotalCents `json:"totalCents"`
+	Orders         []orderdomain.Order     `json:"orders"`
+	TotalsByPerson []AccountPersonTotal    `json:"totalsByPerson,omitempty"`
+}
+
+type AccountPersonTotal struct {
+	ParticipantID string                  `json:"participantId"`
+	Name          string                  `json:"name"`
+	TotalCents    money.AccountTotalCents `json:"totalCents"`
+}
+
+type AccountCloseRequest struct {
+	AccountID        string                  `json:"accountId"`
+	TableID          string                  `json:"tableId"`
+	TableLabel       string                  `json:"tableLabel"`
+	TotalCents       money.AccountTotalCents `json:"totalCents"`
+	CloseRequestedAt time.Time               `json:"closeRequestedAt"`
+}
+
+// Account returns a participant-authorized account snapshot. The credential
+// remains valid for this visit after it closes, so callers can review history.
+func (s *Service) Account(ctx context.Context, sessionID, participantToken string) (AccountView, error) {
+	if s == nil || s.db == nil || !tableUUIDPattern.MatchString(sessionID) || participantToken == "" {
+		return AccountView{}, ErrInvalidInput
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return AccountView{}, fmt.Errorf("begin participant account read: %w", err)
+	}
+	defer tx.Rollback()
+	var accountID, tableID string
+	err = tx.QueryRowContext(ctx, `
+		SELECT s."accountId"::text, s."tableId"::text
+		FROM "TableOrderSession" s
+		JOIN "TableOrderParticipant" p ON p."sessionId" = s."id"
+		WHERE s."id" = $1 AND p."tokenHash" = $2`, sessionID, tokens.Hash(participantToken)).Scan(&accountID, &tableID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AccountView{}, ErrInvalidParticipantToken
+	}
+	if err != nil {
+		return AccountView{}, fmt.Errorf("authorize participant account read: %w", err)
+	}
+	return loadAccountView(ctx, tx, accountID, tableID, sessionID, false)
+}
+
+// RequestAccountClose takes the same table-first lock as basket edits and order
+// sends, then checks that every active participant basket is empty.
+func (s *Service) RequestAccountClose(ctx context.Context, sessionID, participantToken string) error {
+	if s == nil || s.db == nil || !tableUUIDPattern.MatchString(sessionID) || participantToken == "" {
+		return ErrInvalidInput
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin table account close request: %w", err)
+	}
+	defer tx.Rollback()
+	var tableID string
+	if err := tx.QueryRowContext(ctx, `SELECT "tableId"::text FROM "TableOrderSession" WHERE "id"=$1`, sessionID).Scan(&tableID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrSessionNotFound
+		}
+		return fmt.Errorf("find table for account close request: %w", err)
+	}
+	var lockedTableID string
+	if err := tx.QueryRowContext(ctx, `SELECT "id"::text FROM "DiningTable" WHERE "id"=$1 FOR UPDATE`, tableID).Scan(&lockedTableID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrSessionNotFound
+		}
+		return fmt.Errorf("lock table for account close request: %w", err)
+	}
+	var accountID string
+	err = tx.QueryRowContext(ctx, `
+		SELECT s."accountId"::text
+		FROM "TableOrderSession" s
+		JOIN "TableOrderParticipant" p ON p."sessionId" = s."id"
+		WHERE s."id" = $1 AND s."isActive"=TRUE AND p."tokenHash" = $2 AND p."isActive"=TRUE
+		FOR UPDATE OF s`, sessionID, tokens.Hash(participantToken)).Scan(&accountID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrInvalidParticipantToken
+	}
+	if err != nil {
+		return fmt.Errorf("authorize account close request: %w", err)
+	}
+	var status string
+	if err := tx.QueryRowContext(ctx, `SELECT "status" FROM "TableAccount" WHERE "id"=$1 FOR UPDATE`, accountID).Scan(&status); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrSessionNotFound
+		}
+		return fmt.Errorf("lock account for close request: %w", err)
+	}
+	if status != "OPEN" {
+		return ErrVisitNotOpen
+	}
+	var hasItems bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM "TableOrderItem" i
+			JOIN "TableOrderParticipant" p ON p."id"=i."participantId"
+			JOIN "TableOrderSession" s ON s."id"=p."sessionId"
+			WHERE s."accountId"=$1 AND s."isActive"=TRUE AND p."isActive"=TRUE
+		)`, accountID).Scan(&hasItems); err != nil {
+		return fmt.Errorf("check active participant baskets: %w", err)
+	}
+	if hasItems {
+		return ErrBasketNotEmpty
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE "TableAccount" SET "status"='CLOSE_REQUESTED', "closeRequestedAt"=now() WHERE "id"=$1 AND "status"='OPEN'`, accountID); err != nil {
+		return fmt.Errorf("request account close: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit account close request: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) AccountCloseRequests(ctx context.Context) ([]AccountCloseRequest, error) {
+	if s == nil || s.db == nil {
+		return nil, ErrInvalidInput
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT a."id"::text, a."tableId"::text, t."label", a."closeRequestedAt",
+			COALESCE(SUM(o."totalCents") FILTER (WHERE o."status" <> 'CANCELLED'), 0)::bigint
+		FROM "TableAccount" a
+		JOIN "DiningTable" t ON t."id"=a."tableId"
+		LEFT JOIN "Order" o ON o."accountId"=a."id"
+		WHERE a."status"='CLOSE_REQUESTED'
+		GROUP BY a."id", a."tableId", t."label", a."closeRequestedAt"
+		ORDER BY a."closeRequestedAt", a."id"`)
+	if err != nil {
+		return nil, fmt.Errorf("list account close requests: %w", err)
+	}
+	defer rows.Close()
+	result := make([]AccountCloseRequest, 0)
+	for rows.Next() {
+		var request AccountCloseRequest
+		var total int64
+		if err := rows.Scan(&request.AccountID, &request.TableID, &request.TableLabel, &request.CloseRequestedAt, &total); err != nil {
+			return nil, fmt.Errorf("scan account close request: %w", err)
+		}
+		request.TotalCents = money.AccountTotalCents(total)
+		if total < 0 {
+			return nil, money.ErrOutOfRange
+		}
+		if total > money.MaxSafeJSONInteger {
+			return nil, money.ErrUnsafeJSONNumber
+		}
+		result = append(result, request)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate account close requests: %w", err)
+	}
+	return result, nil
+}
+
+func (s *Service) TableAccount(ctx context.Context, tableID string) (AccountView, error) {
+	if s == nil || s.db == nil || !tableUUIDPattern.MatchString(tableID) {
+		return AccountView{}, ErrInvalidInput
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return AccountView{}, fmt.Errorf("begin operational account read: %w", err)
+	}
+	defer tx.Rollback()
+	var accountID, sessionID string
+	err = tx.QueryRowContext(ctx, `
+		SELECT a."id"::text, COALESCE(s."id"::text, '')
+		FROM "TableAccount" a LEFT JOIN "TableOrderSession" s ON s."accountId"=a."id" AND s."isActive"=TRUE
+		WHERE a."tableId"=$1 AND a."status" IN ('OPEN','CLOSE_REQUESTED')`, tableID).Scan(&accountID, &sessionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AccountView{}, ErrNotFound
+	}
+	if err != nil {
+		return AccountView{}, fmt.Errorf("load active table account: %w", err)
+	}
+	return loadAccountView(ctx, tx, accountID, tableID, sessionID, true)
+}
+
+func (s *Service) CloseTableAccount(ctx context.Context, tableID string, principal auth.Principal) error {
+	if s == nil || s.db == nil || !tableUUIDPattern.MatchString(tableID) || strings.TrimSpace(principal.ID) == "" {
+		return ErrInvalidInput
+	}
+	if principal.Role != auth.RoleWaiter {
+		return ErrForbidden
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin account close: %w", err)
+	}
+	defer tx.Rollback()
+	var lockedTableID string
+	if err := tx.QueryRowContext(ctx, `SELECT "id"::text FROM "DiningTable" WHERE "id"=$1 FOR UPDATE`, tableID).Scan(&lockedTableID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("lock table to close account: %w", err)
+	}
+	var accountID string
+	err = tx.QueryRowContext(ctx, `SELECT "id"::text FROM "TableAccount" WHERE "tableId"=$1 AND "status" IN ('OPEN','CLOSE_REQUESTED') FOR UPDATE`, tableID).Scan(&accountID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("lock account to close: %w", err)
+	}
+	var status string
+	if err := tx.QueryRowContext(ctx, `SELECT "status" FROM "TableAccount" WHERE "id"=$1`, accountID).Scan(&status); err != nil {
+		return fmt.Errorf("read account status: %w", err)
+	}
+	if status != "CLOSE_REQUESTED" {
+		return ErrCloseRequestRequired
+	}
+	var total int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM("totalCents") FILTER (WHERE "status" <> 'CANCELLED'),0)::bigint FROM "Order" WHERE "accountId"=$1`, accountID).Scan(&total); err != nil {
+		return fmt.Errorf("calculate final account total: %w", err)
+	}
+	if total < 0 {
+		return money.ErrOutOfRange
+	}
+	if total > money.MaxSafeJSONInteger {
+		return money.ErrUnsafeJSONNumber
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE "TableAccount" SET "status"='CLOSED', "finalTotalCents"=$2, "closedByUserId"=$3, "closedAt"=now() WHERE "id"=$1 AND "status"='CLOSE_REQUESTED'`, accountID, total, principal.ID); err != nil {
+		return fmt.Errorf("freeze final account total: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE "TableOrderSession" SET "isActive"=FALSE, "closedAt"=now() WHERE "accountId"=$1 AND "isActive"=TRUE`, accountID); err != nil {
+		return fmt.Errorf("close table session: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit account close: %w", err)
+	}
+	return nil
+}
+
+type accountQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func loadAccountView(ctx context.Context, q accountQuerier, accountID, tableID, sessionID string, includePeople bool) (AccountView, error) {
+	var result AccountView
+	result.AccountID, result.TableID, result.SessionID = accountID, tableID, sessionID
+	var finalTotal sql.NullInt64
+	err := q.QueryRowContext(ctx, `SELECT "status", "finalTotalCents" FROM "TableAccount" WHERE "id"=$1`, accountID).Scan(&result.Status, &finalTotal)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AccountView{}, ErrSessionNotFound
+	}
+	if err != nil {
+		return AccountView{}, fmt.Errorf("load account state: %w", err)
+	}
+	if result.Status == "CLOSED" {
+		if !finalTotal.Valid {
+			return AccountView{}, money.ErrOutOfRange
+		}
+		result.TotalCents = money.AccountTotalCents(finalTotal.Int64)
+	} else if err := q.QueryRowContext(ctx, `SELECT COALESCE(SUM("totalCents") FILTER (WHERE "status" <> 'CANCELLED'),0)::bigint FROM "Order" WHERE "accountId"=$1`, accountID).Scan((*int64)(&result.TotalCents)); err != nil {
+		return AccountView{}, fmt.Errorf("calculate account total: %w", err)
+	}
+	if int64(result.TotalCents) < 0 {
+		return AccountView{}, money.ErrOutOfRange
+	}
+	if int64(result.TotalCents) > money.MaxSafeJSONInteger {
+		return AccountView{}, money.ErrUnsafeJSONNumber
+	}
+	orders, err := listVisibleAccountOrders(ctx, q, accountID)
+	if err != nil {
+		return AccountView{}, err
+	}
+	result.Orders = orders
+	if includePeople {
+		people, err := listAccountPersonTotals(ctx, q, accountID)
+		if err != nil {
+			return AccountView{}, err
+		}
+		result.TotalsByPerson = people
+	}
+	return result, nil
+}
+
+func listVisibleAccountOrders(ctx context.Context, q accountQuerier, accountID string) ([]orderdomain.Order, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT "id"::text, COALESCE("customerName",''), "status", "subtotalCents", "totalCents", "createdAt", "updatedAt"
+		FROM "Order" WHERE "accountId"=$1 AND "status" <> 'CANCELLED' AND "approvedByRole"='WAITER'
+		ORDER BY "createdAt", "id"`, accountID)
+	if err != nil {
+		return nil, fmt.Errorf("list account orders: %w", err)
+	}
+	orders := make([]orderdomain.Order, 0)
+	for rows.Next() {
+		var order orderdomain.Order
+		if err := rows.Scan(&order.ID, &order.CustomerName, &order.Status, &order.SubtotalCents, &order.TotalCents, &order.CreatedAt, &order.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan account order: %w", err)
+		}
+		orders = append(orders, order)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("iterate account orders: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close account orders: %w", err)
+	}
+	for i := range orders {
+		order := &orders[i]
+		order.Items = make([]orderdomain.OrderItem, 0)
+		itemRows, err := q.QueryContext(ctx, `SELECT "id"::text, COALESCE("productId"::text,''), "productName", "unitPriceCents", "quantity", "lineTotalCents", "participantName", "observation" FROM "OrderItem" WHERE "orderId"=$1 ORDER BY "id"`, order.ID)
+		if err != nil {
+			return nil, fmt.Errorf("list account order items: %w", err)
+		}
+		for itemRows.Next() {
+			var item orderdomain.OrderItem
+			if err := itemRows.Scan(&item.ID, &item.ProductID, &item.ProductName, &item.UnitPriceCents, &item.Quantity, &item.LineTotalCents, &item.ParticipantName, &item.Observation); err != nil {
+				itemRows.Close()
+				return nil, fmt.Errorf("scan account order item: %w", err)
+			}
+			order.Items = append(order.Items, item)
+		}
+		if err := itemRows.Err(); err != nil {
+			itemRows.Close()
+			return nil, fmt.Errorf("iterate account order items: %w", err)
+		}
+		itemRows.Close()
+	}
+	return orders, nil
+}
+
+func listAccountPersonTotals(ctx context.Context, q accountQuerier, accountID string) ([]AccountPersonTotal, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT o."participantId"::text, COALESCE(p."name", MAX(o."customerName"), ''), SUM(o."totalCents")::bigint
+		FROM "Order" o LEFT JOIN "TableOrderParticipant" p ON p."id"=o."participantId"
+		WHERE o."accountId"=$1 AND o."status" <> 'CANCELLED' AND o."participantId" IS NOT NULL
+		GROUP BY o."participantId", p."name" ORDER BY COALESCE(p."name", MAX(o."customerName"), ''), o."participantId"`, accountID)
+	if err != nil {
+		return nil, fmt.Errorf("list account totals by person: %w", err)
+	}
+	defer rows.Close()
+	result := make([]AccountPersonTotal, 0)
+	for rows.Next() {
+		var person AccountPersonTotal
+		var total int64
+		if err := rows.Scan(&person.ParticipantID, &person.Name, &total); err != nil {
+			return nil, fmt.Errorf("scan account person total: %w", err)
+		}
+		person.TotalCents = money.AccountTotalCents(total)
+		if total < 0 {
+			return nil, money.ErrOutOfRange
+		}
+		if total > money.MaxSafeJSONInteger {
+			return nil, money.ErrUnsafeJSONNumber
+		}
+		result = append(result, person)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate account person totals: %w", err)
+	}
+	return result, nil
 }
 
 func (s *Service) TableOrders(ctx context.Context, tableID string) ([]orderdomain.Order, error) {

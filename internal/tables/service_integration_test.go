@@ -934,6 +934,221 @@ func TestBatchTransitionAccountOrdersRollsBackOnIntermediateDatabaseFailureOnPos
 	}
 }
 
+func TestTableAccountSeparatesGrandTotalVisibleOrdersAndHomonymousPeopleOnPostgres(t *testing.T) {
+	db := openTablesTestDatabase(t)
+	ctx := context.Background()
+	service := NewService(db)
+	table, err := service.Create(ctx, "Account view")
+	if err != nil {
+		t.Fatalf("Create(table): %v", err)
+	}
+	t.Cleanup(func() { cleanupVisitTestData(t, db, table.ID) })
+	first, err := service.Join(ctx, table.Token, "Alex")
+	if err != nil {
+		t.Fatalf("Join(first): %v", err)
+	}
+	second, err := service.Join(ctx, table.Token, "Alex")
+	if err != nil {
+		t.Fatalf("Join(second): %v", err)
+	}
+	waiterID := createTableTestUser(t, ctx, db, "WAITER")
+	managerID := createTableTestUser(t, ctx, db, "MANAGER")
+	waiterOrder := insertTableTestOrder(t, ctx, db, table.ID, first.SessionID, first.ParticipantID, "SENT_TO_KITCHEN", 2000)
+	managerOrder := insertTableTestOrder(t, ctx, db, table.ID, second.SessionID, second.ParticipantID, "SENT_TO_KITCHEN", 1200)
+	insertTableTestOrder(t, ctx, db, table.ID, first.SessionID, first.ParticipantID, "PENDING_WAITRESS", 800)
+	insertTableTestOrder(t, ctx, db, table.ID, second.SessionID, second.ParticipantID, "CANCELLED", 500)
+	for _, record := range []struct{ orderID, userID, role string }{
+		{waiterOrder, waiterID, "WAITER"},
+		{managerOrder, managerID, "MANAGER"},
+	} {
+		if _, err := db.ExecContext(ctx, `UPDATE "Order" SET "approvedByUserId"=$2, "approvedByRole"=$3, "approvedAt"=now() WHERE "id"=$1`, record.orderID, record.userID, record.role); err != nil {
+			t.Fatalf("approve account fixture: %v", err)
+		}
+	}
+
+	view, err := service.Account(ctx, first.SessionID, first.ParticipantToken)
+	if err != nil {
+		t.Fatalf("Account(): %v", err)
+	}
+	if view.TotalCents != 4000 || view.Status != "OPEN" {
+		t.Errorf("public account total/status = %d/%s; want 4000/OPEN", view.TotalCents, view.Status)
+	}
+	if len(view.Orders) != 1 || view.Orders[0].ID != waiterOrder {
+		t.Errorf("public account visible orders = %+v; want only WAITER-approved order %s", view.Orders, waiterOrder)
+	}
+
+	operational, err := service.TableAccount(ctx, table.ID)
+	if err != nil {
+		t.Fatalf("TableAccount(): %v", err)
+	}
+	if operational.TotalCents != 4000 || len(operational.Orders) != 1 || operational.Orders[0].ID != waiterOrder {
+		t.Errorf("waiter account = total %d, orders %+v; want 4000 and only %s", operational.TotalCents, operational.Orders, waiterOrder)
+	}
+	if len(operational.TotalsByPerson) != 2 {
+		t.Fatalf("totalsByPerson = %+v; want two homonymous participants keyed independently", operational.TotalsByPerson)
+	}
+	people := map[string]int64{}
+	for _, total := range operational.TotalsByPerson {
+		if total.Name != "Alex" {
+			t.Errorf("person total name = %q; want Alex", total.Name)
+		}
+		people[total.ParticipantID] = int64(total.TotalCents)
+	}
+	if people[first.ParticipantID] != 2800 || people[second.ParticipantID] != 1200 {
+		t.Errorf("person totals = %v; want %s:2800 and %s:1200", people, first.ParticipantID, second.ParticipantID)
+	}
+}
+
+func TestAccountCloseRequestRequiresEmptyActiveBasketsAndPreservesClosedHistoryOnPostgres(t *testing.T) {
+	db := openTablesTestDatabase(t)
+	ctx := context.Background()
+	service := NewService(db)
+	table, err := service.Create(ctx, "Account lifecycle")
+	if err != nil {
+		t.Fatalf("Create(table): %v", err)
+	}
+	t.Cleanup(func() { cleanupVisitTestData(t, db, table.ID) })
+	participant, err := service.Join(ctx, table.Token, "Alice")
+	if err != nil {
+		t.Fatalf("Join(): %v", err)
+	}
+	waiterID := createTableTestUser(t, ctx, db, "WAITER")
+	insertTableTestOrder(t, ctx, db, table.ID, participant.SessionID, participant.ParticipantID, "PENDING_WAITRESS", 500)
+	categoryID, productID := createTableTestProduct(t, ctx, db, "Water", 350, true)
+	t.Cleanup(func() {
+		cleanupVisitTestData(t, db, table.ID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Product" WHERE "id" = $1`, productID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Category" WHERE "id" = $1`, categoryID)
+	})
+	mutation, err := service.AddItem(ctx, participant.SessionID, participant.ParticipantToken, participant.Revision, AddBasketItemInput{ProductID: productID, Quantity: 1})
+	if err != nil {
+		t.Fatalf("AddItem(): %v", err)
+	}
+	if err := service.RequestAccountClose(ctx, participant.SessionID, participant.ParticipantToken); !errors.Is(err, ErrBasketNotEmpty) {
+		t.Fatalf("RequestAccountClose(non-empty basket) = %v; want ErrBasketNotEmpty", err)
+	}
+	if err := service.CloseTableAccount(ctx, table.ID, auth.Principal{ID: waiterID, Role: auth.RoleWaiter}); !errors.Is(err, ErrCloseRequestRequired) {
+		t.Fatalf("CloseTableAccount(OPEN) = %v; want ErrCloseRequestRequired", err)
+	}
+	if _, err := service.RemoveItem(ctx, participant.SessionID, participant.ParticipantToken, mutation.Revision, mutation.Item.ID); err != nil {
+		t.Fatalf("RemoveItem(): %v", err)
+	}
+	if err := service.RequestAccountClose(ctx, participant.SessionID, participant.ParticipantToken); err != nil {
+		t.Fatalf("RequestAccountClose(): %v", err)
+	}
+	requests, err := service.AccountCloseRequests(ctx)
+	if err != nil || len(requests) != 1 || int64(requests[0].TotalCents) != 500 || requests[0].TableID != table.ID {
+		t.Fatalf("AccountCloseRequests() = %+v, %v; want this table with 500 cents", requests, err)
+	}
+	requestedView, err := service.TableAccount(ctx, table.ID)
+	if err != nil || requestedView.Status != "CLOSE_REQUESTED" || int64(requestedView.TotalCents) != 500 {
+		t.Fatalf("TableAccount(close requested) = %+v, %v; want CLOSE_REQUESTED / 500", requestedView, err)
+	}
+	if _, err := service.Join(ctx, table.Token, "Bob"); !errors.Is(err, ErrVisitNotOpen) {
+		t.Fatalf("Join(close-requested account) = %v; want ErrVisitNotOpen", err)
+	}
+	if err := service.CloseTableAccount(ctx, table.ID, auth.Principal{ID: waiterID, Role: auth.RoleWaiter}); err != nil {
+		t.Fatalf("CloseTableAccount(): %v", err)
+	}
+	oldView, err := service.Account(ctx, participant.SessionID, participant.ParticipantToken)
+	if err != nil || oldView.Status != "CLOSED" || int64(oldView.TotalCents) != 500 {
+		t.Fatalf("Account(closed history) = status %q total %d err %v; want CLOSED/500 and no error", oldView.Status, oldView.TotalCents, err)
+	}
+	var finalTotal int64
+	if err := db.QueryRowContext(ctx, `SELECT "finalTotalCents" FROM "TableAccount" WHERE "id"=$1`, oldView.AccountID).Scan(&finalTotal); err != nil || finalTotal != 500 {
+		t.Fatalf("stored final total = %d, err %v; want 500", finalTotal, err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE "Order" SET "totalCents"=900 WHERE "accountId"=$1`, oldView.AccountID); err != nil {
+		t.Fatalf("change historical order fixture: %v", err)
+	}
+	oldView, err = service.Account(ctx, participant.SessionID, participant.ParticipantToken)
+	if err != nil || int64(oldView.TotalCents) != 500 {
+		t.Fatalf("Account(after history mutation) total=%d err=%v; want frozen 500", oldView.TotalCents, err)
+	}
+	newParticipant, err := service.Join(ctx, table.Token, "Bob")
+	if err != nil {
+		t.Fatalf("Join(new visit): %v", err)
+	}
+	if newParticipant.SessionID == participant.SessionID {
+		t.Fatalf("new visit reused session %s", newParticipant.SessionID)
+	}
+	newView, err := service.Account(ctx, newParticipant.SessionID, newParticipant.ParticipantToken)
+	if err != nil || newView.Status != "OPEN" || newView.TotalCents != 0 {
+		t.Fatalf("new visit account = %+v, err %v; want empty OPEN account", newView, err)
+	}
+}
+
+func TestConcurrentAccountCloseRequestAndBasketSendRemainConsistentOnPostgres(t *testing.T) {
+	db := openTablesTestDatabase(t)
+	ctx := context.Background()
+	service := NewService(db)
+	table, err := service.Create(ctx, "Account close race")
+	if err != nil {
+		t.Fatalf("Create(table): %v", err)
+	}
+	t.Cleanup(func() { cleanupVisitTestData(t, db, table.ID) })
+	requester, err := service.Join(ctx, table.Token, "Requester")
+	if err != nil {
+		t.Fatalf("Join(requester): %v", err)
+	}
+	sender, err := service.Join(ctx, table.Token, "Sender")
+	if err != nil {
+		t.Fatalf("Join(sender): %v", err)
+	}
+	categoryID, productID := createTableTestProduct(t, ctx, db, "Tea", 250, true)
+	t.Cleanup(func() {
+		cleanupVisitTestData(t, db, table.ID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Product" WHERE "id"=$1`, productID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Category" WHERE "id"=$1`, categoryID)
+	})
+	mutation, err := service.AddItem(ctx, sender.SessionID, sender.ParticipantToken, sender.Revision, AddBasketItemInput{ProductID: productID, Quantity: 1})
+	if err != nil {
+		t.Fatalf("AddItem(): %v", err)
+	}
+	type closeResult struct{ err error }
+	type sendResult struct {
+		order SentOrder
+		err   error
+	}
+	start := make(chan struct{})
+	closed := make(chan closeResult, 1)
+	sent := make(chan sendResult, 1)
+	go func() {
+		<-start
+		closed <- closeResult{err: service.RequestAccountClose(ctx, requester.SessionID, requester.ParticipantToken)}
+	}()
+	go func() {
+		<-start
+		order, err := service.SendOrder(ctx, sender.SessionID, sender.ParticipantToken, mutation.Revision)
+		sent <- sendResult{order: order, err: err}
+	}()
+	close(start)
+	closeAttempt, sendAttempt := <-closed, <-sent
+	if sendAttempt.err != nil {
+		t.Fatalf("SendOrder() in close race = %v; want serialized successful send", sendAttempt.err)
+	}
+	if closeAttempt.err != nil && !errors.Is(closeAttempt.err, ErrBasketNotEmpty) {
+		t.Fatalf("RequestAccountClose() in race = %v; want success or ErrBasketNotEmpty", closeAttempt.err)
+	}
+	var status string
+	if err := db.QueryRowContext(ctx, `SELECT "status" FROM "TableAccount" WHERE "tableId"=$1`, table.ID).Scan(&status); err != nil {
+		t.Fatalf("read account state: %v", err)
+	}
+	var basketCount, orderCount int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM "TableOrderItem" WHERE "participantId"=$1`, sender.ParticipantID).Scan(&basketCount); err != nil {
+		t.Fatalf("count sent basket: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM "Order" WHERE "accountId"=(SELECT "id" FROM "TableAccount" WHERE "tableId"=$1)`, table.ID).Scan(&orderCount); err != nil {
+		t.Fatalf("count sent orders: %v", err)
+	}
+	if basketCount != 0 || orderCount != 1 {
+		t.Fatalf("after close race status=%s basket=%d orders=%d; want sent basket cleared and one order", status, basketCount, orderCount)
+	}
+	if (closeAttempt.err == nil) != (status == "CLOSE_REQUESTED") {
+		t.Fatalf("close result=%v account status=%s; request result and persisted state disagree", closeAttempt.err, status)
+	}
+}
+
 func insertTableTestOrder(t *testing.T, ctx context.Context, db *sql.DB, tableID, sessionID, participantID, status string, total int32) string {
 	t.Helper()
 	var id string

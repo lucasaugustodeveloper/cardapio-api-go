@@ -29,6 +29,11 @@ type TablesService interface {
 	SendOrder(context.Context, string, string, int) (tables.SentOrder, error)
 	TableOrders(context.Context, string) ([]orderdomain.Order, error)
 	TransitionAccountOrders(context.Context, string, orderdomain.Status, auth.Principal) (int, error)
+	Account(context.Context, string, string) (tables.AccountView, error)
+	RequestAccountClose(context.Context, string, string) error
+	AccountCloseRequests(context.Context) ([]tables.AccountCloseRequest, error)
+	TableAccount(context.Context, string) (tables.AccountView, error)
+	CloseTableAccount(context.Context, string, auth.Principal) error
 }
 
 type tablesHandler struct {
@@ -51,9 +56,15 @@ func (h *tablesHandler) register(mux *http.ServeMux) {
 	mux.Handle("POST /table-order-sessions/{sessionId}/leave", endpoint(h.leave))
 	mux.Handle("POST /table-order-sessions/{sessionId}/orders", endpoint(h.sendOrder))
 	mux.Handle("POST /table-order-sessions/{sessionId}/confirm", endpoint(h.confirmOrder))
+	mux.Handle("GET /table-order-sessions/{sessionId}/account", endpoint(h.publicAccount))
+	mux.Handle("POST /table-order-sessions/{sessionId}/close-request", endpoint(h.requestAccountClose))
 	operational := []auth.Role{auth.RoleOwner, auth.RoleManager, auth.RoleWaiter}
 	mux.Handle("POST /tables/{tableId}/orders/send-to-kitchen", h.operationalOnly(operational, endpoint(h.sendTableOrdersToKitchen)))
 	mux.Handle("POST /tables/{tableId}/orders/cancel", h.operationalOnly(operational, endpoint(h.cancelTableOrders)))
+	waiterOnly := []auth.Role{auth.RoleWaiter}
+	mux.Handle("GET /tables/account-close-requests", h.operationalOnly(waiterOnly, endpoint(h.accountCloseRequests)))
+	mux.Handle("GET /tables/{tableId}/account", h.operationalOnly(waiterOnly, endpoint(h.tableAccount)))
+	mux.Handle("POST /tables/{tableId}/account/close", h.operationalOnly(waiterOnly, endpoint(h.closeTableAccount)))
 }
 
 func (h *tablesHandler) readTableRoute(w http.ResponseWriter, r *http.Request) error {
@@ -90,6 +101,75 @@ func (h *tablesHandler) tableOrders(w http.ResponseWriter, r *http.Request) erro
 		return tableError(err)
 	}
 	return writeJSON(w, http.StatusOK, result)
+}
+
+func (h *tablesHandler) publicAccount(w http.ResponseWriter, r *http.Request) error {
+	sessionID := r.PathValue("sessionId")
+	if !uuidPattern.MatchString(sessionID) {
+		return badRequest("Invalid session id")
+	}
+	participantToken, err := participantTokenFromRequest(r)
+	if err != nil {
+		return err
+	}
+	account, err := h.service.Account(r.Context(), sessionID, participantToken)
+	if err != nil {
+		return tableError(err)
+	}
+	return writeJSON(w, http.StatusOK, account)
+}
+
+func (h *tablesHandler) requestAccountClose(w http.ResponseWriter, r *http.Request) error {
+	sessionID := r.PathValue("sessionId")
+	if !uuidPattern.MatchString(sessionID) {
+		return badRequest("Invalid session id")
+	}
+	participantToken, err := participantTokenFromRequest(r)
+	if err != nil {
+		return err
+	}
+	if err := h.service.RequestAccountClose(r.Context(), sessionID, participantToken); err != nil {
+		return tableError(err)
+	}
+	return writeJSON(w, http.StatusOK, struct {
+		Status string `json:"status"`
+	}{Status: "CLOSE_REQUESTED"})
+}
+
+func (h *tablesHandler) accountCloseRequests(w http.ResponseWriter, r *http.Request) error {
+	requests, err := h.service.AccountCloseRequests(r.Context())
+	if err != nil {
+		return tableError(err)
+	}
+	return writeJSON(w, http.StatusOK, requests)
+}
+
+func (h *tablesHandler) tableAccount(w http.ResponseWriter, r *http.Request) error {
+	tableID := r.PathValue("tableId")
+	if !uuidPattern.MatchString(tableID) {
+		return badRequest("Invalid table id")
+	}
+	account, err := h.service.TableAccount(r.Context(), tableID)
+	if err != nil {
+		return tableError(err)
+	}
+	return writeJSON(w, http.StatusOK, account)
+}
+
+func (h *tablesHandler) closeTableAccount(w http.ResponseWriter, r *http.Request) error {
+	tableID := r.PathValue("tableId")
+	if !uuidPattern.MatchString(tableID) {
+		return badRequest("Invalid table id")
+	}
+	principal, ok := r.Context().Value(principalContextKey{}).(auth.Principal)
+	if !ok {
+		return authError(auth.ErrUnauthorized)
+	}
+	if err := h.service.CloseTableAccount(r.Context(), tableID, principal); err != nil {
+		return tableError(err)
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
 }
 
 func (h *tablesHandler) sendTableOrdersToKitchen(w http.ResponseWriter, r *http.Request) error {
@@ -425,6 +505,10 @@ func tableError(err error) error {
 		return &APIError{StatusCode: http.StatusUnauthorized, Message: "Invalid participant token", ErrorName: "Unauthorized"}
 	case errors.Is(err, tables.ErrVisitNotOpen):
 		return &APIError{StatusCode: http.StatusConflict, Message: "Table visit is not open", ErrorName: "Conflict"}
+	case errors.Is(err, tables.ErrBasketNotEmpty):
+		return &APIError{StatusCode: http.StatusConflict, Message: "Active participant baskets must be empty before closing", ErrorName: "Conflict", Code: "BASKETS_NOT_EMPTY"}
+	case errors.Is(err, tables.ErrCloseRequestRequired):
+		return &APIError{StatusCode: http.StatusConflict, Message: "Table account has no close request", ErrorName: "Conflict", Code: "CLOSE_REQUEST_REQUIRED"}
 	case errors.Is(err, tables.ErrBasketTotalOutOfRange):
 		return &APIError{StatusCode: http.StatusUnprocessableEntity, Message: "Basket total is outside the supported range", ErrorName: "Unprocessable Entity"}
 	case errors.Is(err, tables.ErrEmptyBasket):

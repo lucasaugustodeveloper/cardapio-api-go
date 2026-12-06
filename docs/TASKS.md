@@ -46,9 +46,9 @@ Estado em 6 de dezembro de 2026. A documentação de planejamento, F0, F1 e iden
 ## F6 — Contas
 
 - [x] F6.1 Implementar consulta operacional e aprovação/cancelamento em lote. Disputar transições e verificar rollback integral em conflito. Evidência: [serviço de mesas](../internal/tables/service.go), [rotas](../internal/httpapi/tables.go), [OpenAPI](../internal/httpapi/openapi.go), `TestTableOrdersListsOnlyNonCancelledOrdersFromActiveAccountOnPostgres`, `TestBatchTransitionAccountOrdersApprovesWithAuditThenCancelsEligibleOrdersOnPostgres`, `TestConcurrentBatchTransitionAccountOrdersHasOneCompleteWinnerOnPostgres` e `TestBatchTransitionAccountOrdersRollsBackOnIntermediateDatabaseFailureOnPostgres`.
-- [ ] F6.2 Implementar conta pública e do garçom. Conferir filtros de linhas, totais em centavos, representação JSON segura e separação de homônimos.
-- [ ] F6.3 Implementar solicitação, fila e fechamento por WAITER. Testar cestas não vazias, bloqueio de envio, congelamento de total e disputa de fechamento.
-- [ ] F6.4 Abrir nova visita na mesma mesa e verificar isolamento e consulta da conta anterior com o token correspondente.
+- [x] F6.2 Implementar conta pública e do garçom. Conferir filtros de linhas, totais em centavos, representação JSON segura e separação de homônimos. Evidência: [serviço de contas](../internal/tables/service.go), [rotas](../internal/httpapi/tables.go), [OpenAPI](../internal/httpapi/openapi.go), `TestTableAccountSeparatesGrandTotalVisibleOrdersAndHomonymousPeopleOnPostgres`, `TestAccountRejectsTotalOutsideSafeJSONIntegerRange`.
+- [x] F6.3 Implementar solicitação, fila e fechamento por WAITER. Testar cestas não vazias, bloqueio de envio, congelamento de total e disputa de fechamento. Evidência: `TestAccountCloseRequestRequiresEmptyActiveBasketsAndPreservesClosedHistoryOnPostgres`, `TestAccountOperationsAreRestrictedToWaiter`, `TestConcurrentAccountCloseRequestAndBasketSendRemainConsistentOnPostgres`.
+- [x] F6.4 Abrir nova visita na mesma mesa e verificar isolamento e consulta da conta anterior com o token correspondente. Evidência: `TestAccountCloseRequestRequiresEmptyActiveBasketsAndPreservesClosedHistoryOnPostgres`.
 
 ## F7 — Entrega
 

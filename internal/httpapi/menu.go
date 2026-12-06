@@ -318,10 +318,14 @@ func (h *menuHandler) requireManager(r *http.Request) (auth.Principal, error) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) error {
+	body, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Errorf("encode JSON response: %w", err)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(value); err != nil {
-		return fmt.Errorf("encode catalog response: %w", err)
+	if _, err := w.Write(append(body, '\n')); err != nil {
+		return fmt.Errorf("write JSON response: %w", err)
 	}
 	return nil
 }

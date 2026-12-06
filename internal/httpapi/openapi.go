@@ -118,6 +118,17 @@ const openAPIDocument = `{
       "parameters": [{"name": "tableId", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
       "post": {"tags": ["tables"], "operationId": "cancelActiveTableOrders", "security": [{"BearerAuth": []}], "description": "OWNER, MANAGER and WAITER cancel all pending and sent orders in one transaction and receive the affected count.", "responses": {"200": {"description": "Batch result with affectedCount"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "No active account"}, "409": {"$ref": "#/components/responses/Conflict"}}}
     },
+    "/tables/account-close-requests": {
+      "get": {"tags": ["tables"], "operationId": "listAccountCloseRequests", "security": [{"BearerAuth": []}], "description": "WAITER only. Lists table accounts waiting for final close.", "responses": {"200": {"description": "Accounts waiting for close"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}}}
+    },
+    "/tables/{tableId}/account": {
+      "parameters": [{"name": "tableId", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+      "get": {"tags": ["tables"], "operationId": "getActiveTableAccount", "security": [{"BearerAuth": []}], "description": "WAITER only. Returns the active visit total, visible orders and totals grouped by participant ID.", "responses": {"200": {"description": "Operational account"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "No active account"}, "422": {"$ref": "#/components/responses/UnprocessableEntity"}}}
+    },
+    "/tables/{tableId}/account/close": {
+      "parameters": [{"name": "tableId", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+      "post": {"tags": ["tables"], "operationId": "closeRequestedTableAccount", "security": [{"BearerAuth": []}], "description": "WAITER only. Closes a requested account, freezes its total and releases the table.", "responses": {"204": {"description": "Account closed"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "No active account"}, "409": {"$ref": "#/components/responses/Conflict"}, "422": {"$ref": "#/components/responses/UnprocessableEntity"}}}
+    },
     "/tables/{id}/deactivate": {
       "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
       "patch": {"tags": ["tables"], "operationId": "deactivateTable", "security": [{"BearerAuth": []}], "responses": {"204": {"description": "Deactivated"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "Not found"}}}
@@ -160,6 +171,14 @@ const openAPIDocument = `{
     "/table-order-sessions/{sessionId}/confirm": {
       "parameters": [{"name": "sessionId", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
       "post": {"tags": ["tables"], "operationId": "confirmParticipantBasket", "parameters": [{"name": "X-Table-Participant-Token", "in": "header", "required": true, "schema": {"type": "string"}}, {"name": "If-Match", "in": "header", "required": true, "schema": {"type": "string"}}], "responses": {"201": {"description": "Same result as basket send with confirmed:true", "headers": {"ETag": {"schema": {"type": "string"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ConfirmedTableOrder"}}}}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Conflict"}, "422": {"$ref": "#/components/responses/UnprocessableEntity"}}}
+    },
+    "/table-order-sessions/{sessionId}/account": {
+      "parameters": [{"name": "sessionId", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+      "get": {"tags": ["tables"], "operationId": "getParticipantTableAccount", "parameters": [{"name": "X-Table-Participant-Token", "in": "header", "required": true, "schema": {"type": "string"}}], "description": "Returns the visit account to its participant, including after close. Total includes all non-cancelled orders; orders contains only non-cancelled orders approved by a WAITER.", "responses": {"200": {"description": "Participant account"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "404": {"description": "Session not found"}, "422": {"$ref": "#/components/responses/UnprocessableEntity"}}}
+    },
+    "/table-order-sessions/{sessionId}/close-request": {
+      "parameters": [{"name": "sessionId", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+      "post": {"tags": ["tables"], "operationId": "requestParticipantAccountClose", "parameters": [{"name": "X-Table-Participant-Token", "in": "header", "required": true, "schema": {"type": "string"}}], "description": "Requires all active participant baskets to be empty and blocks further order sends.", "responses": {"200": {"description": "Close requested"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "404": {"description": "Session not found"}, "409": {"$ref": "#/components/responses/Conflict"}}}
     },
     "/orders": {
       "get": {"tags": ["orders"], "operationId": "listOrders", "security": [{"BearerAuth": []}], "responses": {"200": {"description": "Operational queue visible to the authenticated profile"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}}},

@@ -8,32 +8,43 @@ import (
 	"testing"
 
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/auth"
+	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/money"
 	orderdomain "github.com/lucasaugustodeveloper/cardapio-api-go/internal/orders"
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/tables"
 )
 
 type stubTablesService struct {
 	TablesService
-	resolve          tables.Table
-	filters          tables.Filters
-	list             []tables.Table
-	created          tables.CreatedTable
-	listCalls        int
-	entry            tables.ParticipantEntry
-	view             tables.SessionView
-	joinCalls        int
-	readToken        string
-	mutationRevision int
-	mutationCalls    int
-	mutationErr      error
-	sentOrder        tables.SentOrder
-	sendCalls        int
-	sendToken        string
-	tableOrders      []orderdomain.Order
-	tableOrdersCalls int
-	batchCount       int
-	batchCalls       int
-	batchTarget      orderdomain.Status
+	resolve               tables.Table
+	filters               tables.Filters
+	list                  []tables.Table
+	created               tables.CreatedTable
+	listCalls             int
+	entry                 tables.ParticipantEntry
+	view                  tables.SessionView
+	joinCalls             int
+	readToken             string
+	mutationRevision      int
+	mutationCalls         int
+	mutationErr           error
+	sentOrder             tables.SentOrder
+	sendCalls             int
+	sendToken             string
+	tableOrders           []orderdomain.Order
+	tableOrdersCalls      int
+	batchCount            int
+	batchCalls            int
+	batchTarget           orderdomain.Status
+	account               tables.AccountView
+	accountCalls          int
+	accountToken          string
+	closeCalls            int
+	closeRequestErr       error
+	closeRequestList      []tables.AccountCloseRequest
+	closeRequestListCalls int
+	tableAccountCalls     int
+	closeAccountCalls     int
+	closePrincipal        auth.Principal
 }
 
 func (s *stubTablesService) Resolve(context.Context, string) (tables.Table, error) {
@@ -95,6 +106,100 @@ func (s *stubTablesService) TransitionAccountOrders(_ context.Context, _ string,
 	s.batchCalls++
 	s.batchTarget = target
 	return s.batchCount, nil
+}
+func (s *stubTablesService) Account(_ context.Context, _ string, token string) (tables.AccountView, error) {
+	s.accountCalls++
+	s.accountToken = token
+	return s.account, nil
+}
+func (s *stubTablesService) RequestAccountClose(context.Context, string, string) error {
+	s.closeCalls++
+	return s.closeRequestErr
+}
+func (s *stubTablesService) AccountCloseRequests(context.Context) ([]tables.AccountCloseRequest, error) {
+	s.closeRequestListCalls++
+	return s.closeRequestList, nil
+}
+func (s *stubTablesService) TableAccount(context.Context, string) (tables.AccountView, error) {
+	s.tableAccountCalls++
+	return s.account, nil
+}
+func (s *stubTablesService) CloseTableAccount(_ context.Context, _ string, principal auth.Principal) error {
+	s.closeAccountCalls++
+	s.closePrincipal = principal
+	return nil
+}
+
+func TestPublicAccountRoutesRequireParticipantTokenAndReturnAccount(t *testing.T) {
+	const sessionID = "00000000-0000-4000-8000-000000000001"
+	service := &stubTablesService{account: tables.AccountView{Status: "OPEN", TotalCents: 2500, Orders: []orderdomain.Order{}}}
+	router := NewRouterWithTables(nil, "test", "strict", nil, service)
+	withoutToken := httptest.NewRecorder()
+	router.ServeHTTP(withoutToken, httptest.NewRequest(http.MethodGet, "/table-order-sessions/"+sessionID+"/account", nil))
+	if withoutToken.Code != http.StatusUnauthorized || service.accountCalls != 0 {
+		t.Fatalf("GET public account without token status=%d calls=%d; want 401 and no service call", withoutToken.Code, service.accountCalls)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/table-order-sessions/"+sessionID+"/account", nil)
+	request.Header.Set("X-Table-Participant-Token", "participant-secret")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || service.accountCalls != 1 || service.accountToken != "participant-secret" || !strings.Contains(response.Body.String(), `"totalCents":2500`) {
+		t.Fatalf("GET public account status=%d calls=%d token=%q body=%s", response.Code, service.accountCalls, service.accountToken, response.Body.String())
+	}
+	closeRequest := httptest.NewRequest(http.MethodPost, "/table-order-sessions/"+sessionID+"/close-request", nil)
+	closeRequest.Header.Set("X-Table-Participant-Token", "participant-secret")
+	closeResponse := httptest.NewRecorder()
+	router.ServeHTTP(closeResponse, closeRequest)
+	if closeResponse.Code != http.StatusOK || service.closeCalls != 1 {
+		t.Fatalf("POST close request status=%d calls=%d body=%s; want 200 and one service call", closeResponse.Code, service.closeCalls, closeResponse.Body.String())
+	}
+}
+
+func TestAccountRejectsTotalOutsideSafeJSONIntegerRange(t *testing.T) {
+	service := &stubTablesService{account: tables.AccountView{
+		Status: "OPEN", TotalCents: money.AccountTotalCents(money.MaxSafeJSONInteger + 1), Orders: []orderdomain.Order{},
+	}}
+	request := httptest.NewRequest(http.MethodGet, "/table-order-sessions/00000000-0000-4000-8000-000000000001/account", nil)
+	request.Header.Set("X-Table-Participant-Token", "participant-secret")
+	response := httptest.NewRecorder()
+	NewRouterWithTables(nil, "test", "strict", nil, service).ServeHTTP(response, request)
+	if response.Code != http.StatusUnprocessableEntity || !strings.Contains(response.Body.String(), `"statusCode":422`) {
+		t.Fatalf("GET account with unsafe total status=%d body=%s; want 422", response.Code, response.Body.String())
+	}
+}
+
+func TestAccountOperationsAreRestrictedToWaiter(t *testing.T) {
+	const tableID = "00000000-0000-4000-8000-000000000001"
+	for _, test := range []struct{ method, path string }{
+		{http.MethodGet, "/tables/account-close-requests"},
+		{http.MethodGet, "/tables/" + tableID + "/account"},
+		{http.MethodPost, "/tables/" + tableID + "/account/close"},
+	} {
+		t.Run(test.method+" "+test.path, func(t *testing.T) {
+			for _, role := range []auth.Role{auth.RoleOwner, auth.RoleManager, auth.RoleWaiter, auth.RoleKitchen} {
+				service := &stubTablesService{account: tables.AccountView{Status: "CLOSE_REQUESTED", TotalCents: 300}}
+				identity := &stubAuthService{principal: auth.Principal{ID: "user-1", Role: role}}
+				request := httptest.NewRequest(test.method, test.path, nil)
+				request.Header.Set("Authorization", "Bearer valid")
+				response := httptest.NewRecorder()
+				NewRouterWithTables(nil, "test", "strict", identity, service).ServeHTTP(response, request)
+				if role == auth.RoleWaiter {
+					wantStatus := http.StatusOK
+					if test.method == http.MethodPost {
+						wantStatus = http.StatusNoContent
+					}
+					if response.Code != wantStatus {
+						t.Errorf("WAITER status=%d body=%s; want %d", response.Code, response.Body.String(), wantStatus)
+					}
+				} else if response.Code != http.StatusForbidden {
+					t.Errorf("role %s status=%d body=%s; want 403", role, response.Code, response.Body.String())
+				}
+				if role != auth.RoleWaiter && (service.tableAccountCalls != 0 || service.closeAccountCalls != 0 || service.closeRequestListCalls != 0) {
+					t.Errorf("forbidden route reached account service: account=%d close=%d requests=%d", service.tableAccountCalls, service.closeAccountCalls, service.closeRequestListCalls)
+				}
+			}
+		})
+	}
 }
 
 func TestResolveTableQRIsPublicAndReturnsOnlyLabel(t *testing.T) {

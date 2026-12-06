@@ -193,19 +193,19 @@ Cada caixa representa um resultado independente. Uma tarefa só deve ser marcada
 
 ## Fase 8 — Conta da mesa
 
-- [ ] Calcular total da conta sobre pedidos não cancelados, incluindo pendentes. **Aceite:** total contém pedidos não cancelados independentemente da aprovação.
-- [ ] Filtrar `orders[]` de conta para pedidos aprovados por WAITER e não cancelados. **Aceite:** pedidos ainda não aprovados não aparecem nessa lista.
-- [ ] Implementar `GET /table-order-sessions/:sessionId/account`. **Aceite:** participante pode consultar conta inclusive após fechamento.
-- [ ] Implementar pedido de fechamento do participante. **Aceite:** `POST .../close-request` exige todas as cestas ativas vazias.
-- [ ] Alterar conta para CLOSE_REQUESTED. **Aceite:** estado persiste e novos envios são bloqueados.
-- [ ] Implementar `GET /tables/account-close-requests` para WAITER. **Aceite:** lista somente contas aguardando fechamento.
-- [ ] Implementar `GET /tables/:tableId/account` para WAITER. **Aceite:** inclui total, pedidos visíveis e totais por pessoa.
-- [ ] Calcular `totalsByPerson` por participantId. **Aceite:** pessoas homônimas permanecem separadas.
-- [ ] Implementar fechamento por WAITER. **Aceite:** `POST /tables/:tableId/account/close` só fecha CLOSE_REQUESTED.
-- [ ] Congelar total final ao fechar. **Aceite:** total não muda depois do estado CLOSED.
-- [ ] Liberar mesa para nova visita após fechar. **Aceite:** nova entrada inicia conta/sessão independentes e histórico anterior permanece consultável.
-- [ ] Serializar pedido de fechamento, envio e fechamento final por conta. **Aceite:** operações concorrentes não permitem envio depois do fechamento nem total incorreto.
-- [ ] Testar fechamento com cesta ativa não vazia, total maior que soma visível, homônimos e nova visita. **Aceite:** todos os casos têm resultado definido.
+- [x] Calcular total da conta sobre pedidos não cancelados, incluindo pendentes. **Aceite:** total contém pedidos não cancelados independentemente da aprovação. Evidência: `TestTableAccountSeparatesGrandTotalVisibleOrdersAndHomonymousPeopleOnPostgres`.
+- [x] Filtrar `orders[]` de conta para pedidos aprovados por WAITER e não cancelados. **Aceite:** pedidos ainda não aprovados não aparecem nessa lista. Evidência: `TestTableAccountSeparatesGrandTotalVisibleOrdersAndHomonymousPeopleOnPostgres`.
+- [x] Implementar `GET /table-order-sessions/:sessionId/account`. **Aceite:** participante pode consultar conta inclusive após fechamento. Evidência: `TestPublicAccountRoutesRequireParticipantTokenAndReturnAccount`, `TestAccountCloseRequestRequiresEmptyActiveBasketsAndPreservesClosedHistoryOnPostgres`.
+- [x] Implementar pedido de fechamento do participante. **Aceite:** `POST .../close-request` exige todas as cestas ativas vazias. Evidência: `TestAccountCloseRequestRequiresEmptyActiveBasketsAndPreservesClosedHistoryOnPostgres`.
+- [x] Alterar conta para CLOSE_REQUESTED. **Aceite:** estado persiste e novos envios são bloqueados. Evidência: `TestAccountCloseRequestRequiresEmptyActiveBasketsAndPreservesClosedHistoryOnPostgres`, `TestSendBasketRejectsEmptyOrUnavailableBasketWithoutClearingItOnPostgres`.
+- [x] Implementar `GET /tables/account-close-requests` para WAITER. **Aceite:** lista somente contas aguardando fechamento. Evidência: `TestAccountOperationsAreRestrictedToWaiter`, `TestAccountCloseRequestRequiresEmptyActiveBasketsAndPreservesClosedHistoryOnPostgres`.
+- [x] Implementar `GET /tables/:tableId/account` para WAITER. **Aceite:** inclui total, pedidos visíveis e totais por pessoa. Evidência: `TestTableOrderOperationsAllowWaiterAndDenyKitchen`, `TestAccountOperationsAreRestrictedToWaiter`, `TestTableAccountSeparatesGrandTotalVisibleOrdersAndHomonymousPeopleOnPostgres`.
+- [x] Calcular `totalsByPerson` por participantId. **Aceite:** pessoas homônimas permanecem separadas. Evidência: `TestTableAccountSeparatesGrandTotalVisibleOrdersAndHomonymousPeopleOnPostgres`.
+- [x] Implementar fechamento por WAITER. **Aceite:** `POST /tables/:tableId/account/close` só fecha CLOSE_REQUESTED. Evidência: `TestAccountOperationsAreRestrictedToWaiter`, `TestAccountCloseRequestRequiresEmptyActiveBasketsAndPreservesClosedHistoryOnPostgres`.
+- [x] Congelar total final ao fechar. **Aceite:** total não muda depois do estado CLOSED. Evidência: `TestAccountCloseRequestRequiresEmptyActiveBasketsAndPreservesClosedHistoryOnPostgres`.
+- [x] Liberar mesa para nova visita após fechar. **Aceite:** nova entrada inicia conta/sessão independentes e histórico anterior permanece consultável. Evidência: `TestAccountCloseRequestRequiresEmptyActiveBasketsAndPreservesClosedHistoryOnPostgres`.
+- [x] Serializar pedido de fechamento, envio e fechamento final por conta. **Aceite:** operações concorrentes não permitem envio depois do fechamento nem total incorreto. Evidência: `TestConcurrentAccountCloseRequestAndBasketSendRemainConsistentOnPostgres`; fechamento final e mutações bloqueiam pela ordem table → account/session.
+- [x] Testar fechamento com cesta ativa não vazia, total maior que soma visível, homônimos e nova visita. **Aceite:** todos os casos têm resultado definido. Evidência: testes de conta e ciclo acima.
 
 ## Fase 9 — Seed, exemplos, documentação e deploy
 
