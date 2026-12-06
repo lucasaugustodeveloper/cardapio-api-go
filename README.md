@@ -19,12 +19,16 @@ O Compose publica o banco em `localhost:5432`, com banco, usuário e senha `card
 ## Executar a API
 
 ```sh
-export DATABASE_URL='postgres://postgres:postgres@localhost:5432/cardapio?sslmode=disable'
-export JWT_SECRET="$(openssl rand -base64 32)"
+cp .env.example .env
+# Edite .env e substitua JWT_SECRET por um segredo aleatório com pelo menos 32 bytes.
 go run ./cmd/api
 ```
 
-A API escuta em `0.0.0.0:3035` por padrão. `PORT` aceita inteiros entre 1 e 65535; `NODE_ENV` aceita `development`, `test`, `staging` ou `production` e assume `development` quando omitido. `DATABASE_URL` deve ser uma URL PostgreSQL e `JWT_SECRET` deve ter pelo menos 32 bytes. Envie `Ctrl+C` ou `SIGTERM` para encerrar o servidor.
+Ao iniciar, a aplicação carrega as variáveis de `.env`; variáveis já definidas no ambiente têm precedência. O arquivo `.env` é local e não deve ser commitado. A API escuta em `0.0.0.0:3035` por padrão. `PORT` aceita inteiros entre 1 e 65535; `NODE_ENV` aceita `development`, `test`, `staging` ou `production` e assume `development` quando omitido. `DATABASE_URL` deve ser uma URL PostgreSQL e `JWT_SECRET` deve ter pelo menos 32 bytes. Envie `Ctrl+C` ou `SIGTERM` para encerrar o servidor.
+
+### Desenvolvimento com Air
+
+Com o Air instalado (`go install github.com/air-verse/air@latest`), rode `air` na raiz do repositório. Ele usa `.air.toml` para recompilar e reiniciar a API ao detectar alterações. As variáveis configuradas em `.env` também são carregadas nesse modo.
 
 No startup, a API valida a conexão PostgreSQL e aplica as migrations SQL embutidas no binário antes de atender requisições. Em desenvolvimento, a documentação inicial fica em `/docs` e `/docs-json`. `CORS_ORIGINS` é uma lista separada por vírgulas; em produção, informe explicitamente origens HTTPS. `AUTH_COOKIE_SAME_SITE` aceita `strict`, `lax` ou `none` (este último somente em produção com origens HTTPS).
 

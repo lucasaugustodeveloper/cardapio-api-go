@@ -17,6 +17,8 @@ type migration struct {
 	sql     string
 }
 
+const migrationLockID int64 = 0x70617261706F
+
 // ApplyMigrations applies each embedded SQL migration once. Each migration and
 // its history record commit atomically.
 func ApplyMigrations(ctx context.Context, db *sql.DB, source fs.FS) error {
@@ -39,8 +41,8 @@ func ApplyMigrations(ctx context.Context, db *sql.DB, source fs.FS) error {
 		return fmt.Errorf("begin migration run")
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(70617261706F)`); err != nil {
-		return fmt.Errorf("lock migration runner")
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, migrationLockID); err != nil {
+		return fmt.Errorf("lock migration runner: %w", err)
 	}
 
 	for _, item := range migrations {

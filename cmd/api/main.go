@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/joho/godotenv"
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/config"
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/httpapi"
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/postgres"
@@ -18,6 +20,10 @@ import (
 )
 
 func main() {
+	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Fatalf("load .env: %v", err)
+	}
+
 	cfg, err := config.Load(os.Getenv)
 	if err != nil {
 		log.Fatal(err)
