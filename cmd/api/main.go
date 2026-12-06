@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -46,11 +47,23 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	server := &http.Server{
-		Addr:    fmt.Sprintf("0.0.0.0:%d", cfg.Port),
-		Handler: postgres.ScopeMiddleware(db)(httpapi.NewRouterWithCatalogAndOrders(cfg.CORSOrigins, cfg.Environment, cfg.AuthCookieSameSite, auth.NewService(db, []byte(cfg.JWTSecret), nil), menu.NewService(db), orders.NewService(db))),
-	}
+	server := newHTTPServer(cfg, db)
 	if err := serverruntime.RunHTTPServer(ctx, server, db); err != nil {
 		log.Fatal(err)
+	}
+}
+
+func newHTTPServer(cfg config.Config, db *sql.DB) *http.Server {
+	handler := httpapi.NewRouterWithCatalogAndOrders(
+		cfg.CORSOrigins,
+		cfg.Environment,
+		cfg.AuthCookieSameSite,
+		auth.NewService(db, []byte(cfg.JWTSecret), nil),
+		menu.NewService(db),
+		orders.NewService(db),
+	)
+	return &http.Server{
+		Addr:    fmt.Sprintf("0.0.0.0:%d", cfg.Port),
+		Handler: postgres.ScopeMiddleware(db)(handler),
 	}
 }
