@@ -26,7 +26,7 @@ DELIVERED e CANCELLED são terminais. Registrar usuário, perfil e horário na a
 
 1. A gestão cria a mesa ou rotaciona o QR e recebe `menuUrl`. Rotacionar invalida o anterior. Desativar impede resolução pública. Excluir logicamente desativa a mesa e revoga o token. A listagem gerencial aceita estado ativo e intervalo de fechamento das contas.
 2. Resolver o QR retorna `label`. Ao entrar com token e nome, localizar ou criar a visita sob bloqueio da mesa. Vincular o novo participante à sessão e entregar sua credencial própria.
-3. A leitura da sessão mostra participantes ativos, cestas, pedidos, revisão e total da cesta. O participante altera apenas seus itens (quantidade 1–99, observação até 500 caracteres). Produto repetido atualiza a linha da sua cesta. Observação pessoal também aceita até 500 caracteres e string vazia a limpa. Sair desativa o participante e esvazia sua cesta.
+3. A leitura da sessão mostra participantes ativos, cestas, pedidos, revisão e total da cesta, e retorna a revisão como ETag. Cada mutação envia o ETag em `If-Match`. O participante altera apenas seus itens (quantidade 1–99, observação até 500 caracteres). Produto repetido atualiza a linha da sua cesta. Observação pessoal também aceita até 500 caracteres e string vazia a limpa. Sair desativa o participante e esvazia sua cesta.
 4. Ao enviar, validar participante, revisão, conta aberta, cesta e produtos. Em uma transação, criar um pedido individual com snapshots, limpar só a cesta enviada e avançar a revisão. Devolver o pedido e o token de acompanhamento. O alias `/confirm` executa o mesmo caso de uso e acrescenta `confirmed:true`.
 5. Toda alteração da sessão incrementa a revisão. Com revisão antiga, retornar 409 preservando a cesta, os pedidos e a revisão corrente.
 

@@ -8,16 +8,27 @@ import (
 	"testing"
 
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/auth"
+	orderdomain "github.com/lucasaugustodeveloper/cardapio-api-go/internal/orders"
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/tables"
 )
 
 type stubTablesService struct {
 	TablesService
-	resolve   tables.Table
-	filters   tables.Filters
-	list      []tables.Table
-	created   tables.CreatedTable
-	listCalls int
+	resolve          tables.Table
+	filters          tables.Filters
+	list             []tables.Table
+	created          tables.CreatedTable
+	listCalls        int
+	entry            tables.ParticipantEntry
+	view             tables.SessionView
+	joinCalls        int
+	readToken        string
+	mutationRevision int
+	mutationCalls    int
+	mutationErr      error
+	sentOrder        tables.SentOrder
+	sendCalls        int
+	sendToken        string
 }
 
 func (s *stubTablesService) Resolve(context.Context, string) (tables.Table, error) {
@@ -36,6 +47,41 @@ func (s *stubTablesService) RotateQRToken(context.Context, string) (tables.Creat
 	return s.created, nil
 }
 func (s *stubTablesService) Delete(context.Context, string) error { return nil }
+func (s *stubTablesService) Join(context.Context, string, string) (tables.ParticipantEntry, error) {
+	s.joinCalls++
+	return s.entry, nil
+}
+func (s *stubTablesService) ReadSession(_ context.Context, _, token string) (tables.SessionView, error) {
+	s.readToken = token
+	return s.view, nil
+}
+func (s *stubTablesService) AddItem(_ context.Context, _, _ string, revision int, _ tables.AddBasketItemInput) (tables.BasketMutation, error) {
+	s.mutationRevision = revision
+	s.mutationCalls++
+	return tables.BasketMutation{Revision: revision + 1}, s.mutationErr
+}
+func (s *stubTablesService) SetParticipantObservation(_ context.Context, _, _ string, revision int, _ string) (int, error) {
+	s.mutationRevision = revision
+	s.mutationCalls++
+	return revision + 1, nil
+}
+func (s *stubTablesService) RemoveItem(_ context.Context, _, _ string, revision int, _ string) (int, error) {
+	s.mutationRevision = revision
+	s.mutationCalls++
+	return revision + 1, nil
+}
+func (s *stubTablesService) Leave(_ context.Context, _, _ string, revision int) (int, error) {
+	s.mutationRevision = revision
+	s.mutationCalls++
+	return revision + 1, nil
+}
+func (s *stubTablesService) SendOrder(_ context.Context, _, token string, revision int) (tables.SentOrder, error) {
+	s.mutationRevision = revision
+	s.sendCalls++
+	s.sendToken = token
+	s.sentOrder.Revision = revision + 1
+	return s.sentOrder, s.mutationErr
+}
 
 func TestResolveTableQRIsPublicAndReturnsOnlyLabel(t *testing.T) {
 	service := &stubTablesService{resolve: tables.Table{ID: "hidden-id", Label: "Pátio", Active: true}}
@@ -80,5 +126,162 @@ func TestTableListValidatesFiltersBeforeCallingService(t *testing.T) {
 	}
 	if service.listCalls != 0 {
 		t.Fatalf("List() called %d times after invalid request filters", service.listCalls)
+	}
+}
+
+func TestPublicParticipantJoinReturnsOneTimeCredential(t *testing.T) {
+	service := &stubTablesService{entry: tables.ParticipantEntry{
+		SessionID: "00000000-0000-4000-8000-000000000001", ParticipantID: "00000000-0000-4000-8000-000000000002",
+		ParticipantToken: "participant-secret", Revision: 0,
+	}}
+	request := httptest.NewRequest(http.MethodPost, "/table-order-sessions", strings.NewReader(`{"tableToken":"qr-secret","name":"Alice"}`))
+	response := httptest.NewRecorder()
+	NewRouterWithTables(nil, "test", "strict", nil, service).ServeHTTP(response, request)
+	if response.Code != http.StatusCreated || !strings.Contains(response.Body.String(), `"sessionId":"00000000-0000-4000-8000-000000000001"`) || !strings.Contains(response.Body.String(), `"participantToken":"participant-secret"`) {
+		t.Fatalf("POST /table-order-sessions status=%d body=%s", response.Code, response.Body.String())
+	}
+	if service.joinCalls != 1 {
+		t.Fatalf("Join() calls = %d, want 1", service.joinCalls)
+	}
+}
+
+func TestSessionReadRequiresParticipantTokenHeader(t *testing.T) {
+	service := &stubTablesService{view: tables.SessionView{SessionID: "00000000-0000-4000-8000-000000000001", Revision: 0}}
+	router := NewRouterWithTables(nil, "test", "strict", nil, service)
+	withoutToken := httptest.NewRecorder()
+	router.ServeHTTP(withoutToken, httptest.NewRequest(http.MethodGet, "/table-order-sessions/00000000-0000-4000-8000-000000000001", nil))
+	if withoutToken.Code != http.StatusUnauthorized {
+		t.Fatalf("GET session without token status=%d body=%s; want 401", withoutToken.Code, withoutToken.Body.String())
+	}
+	request := httptest.NewRequest(http.MethodGet, "/table-order-sessions/00000000-0000-4000-8000-000000000001", nil)
+	request.Header.Set("X-Table-Participant-Token", "participant-secret")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || service.readToken != "participant-secret" || response.Header().Get("ETag") != `"0"` {
+		t.Fatalf("GET session with participant token status=%d readToken=%q etag=%q body=%s", response.Code, service.readToken, response.Header().Get("ETag"), response.Body.String())
+	}
+}
+
+func TestBasketWriteUsesIfMatchRevisionAndReturnsNewETag(t *testing.T) {
+	service := &stubTablesService{}
+	router := NewRouterWithTables(nil, "test", "strict", nil, service)
+	request := httptest.NewRequest(http.MethodPost, "/table-order-sessions/00000000-0000-4000-8000-000000000001/items", strings.NewReader(`{"productId":"00000000-0000-4000-8000-000000000002","quantity":2}`))
+	request.Header.Set("X-Table-Participant-Token", "participant-secret")
+	request.Header.Set("If-Match", `"7"`)
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || service.mutationCalls != 1 || service.mutationRevision != 7 || response.Header().Get("ETag") != `"8"` {
+		t.Fatalf("POST basket status=%d calls=%d revision=%d etag=%q body=%s", response.Code, service.mutationCalls, service.mutationRevision, response.Header().Get("ETag"), response.Body.String())
+	}
+}
+
+func TestEveryBasketMutationUsesIfMatchAndReturnsNewETag(t *testing.T) {
+	const sessionID = "00000000-0000-4000-8000-000000000001"
+	const itemID = "00000000-0000-4000-8000-000000000002"
+	for _, test := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{method: http.MethodPost, path: "/table-order-sessions/" + sessionID + "/items", body: `{"productId":"00000000-0000-4000-8000-000000000002","quantity":1}`},
+		{method: http.MethodPut, path: "/table-order-sessions/" + sessionID + "/participants/me/observation", body: `{"observation":"hello"}`},
+		{method: http.MethodDelete, path: "/table-order-sessions/" + sessionID + "/items/" + itemID},
+		{method: http.MethodPost, path: "/table-order-sessions/" + sessionID + "/leave"},
+	} {
+		t.Run(test.method+" "+test.path, func(t *testing.T) {
+			service := &stubTablesService{}
+			request := httptest.NewRequest(test.method, test.path, strings.NewReader(test.body))
+			request.Header.Set("X-Table-Participant-Token", "participant-secret")
+			request.Header.Set("If-Match", `"5"`)
+			response := httptest.NewRecorder()
+			NewRouterWithTables(nil, "test", "strict", nil, service).ServeHTTP(response, request)
+			if response.Code != http.StatusOK || service.mutationCalls != 1 || service.mutationRevision != 5 || response.Header().Get("ETag") != `"6"` {
+				t.Fatalf("status=%d calls=%d expectedRevision=%d etag=%q body=%s", response.Code, service.mutationCalls, service.mutationRevision, response.Header().Get("ETag"), response.Body.String())
+			}
+		})
+	}
+}
+
+func TestBasketWriteRejectsMissingOrMalformedIfMatch(t *testing.T) {
+	service := &stubTablesService{}
+	for _, ifMatch := range []string{"", "7", `W/"7"`, `"-1"`, `"abc"`} {
+		request := httptest.NewRequest(http.MethodPost, "/table-order-sessions/00000000-0000-4000-8000-000000000001/items", strings.NewReader(`{"productId":"00000000-0000-4000-8000-000000000002","quantity":1}`))
+		request.Header.Set("X-Table-Participant-Token", "participant-secret")
+		if ifMatch != "" {
+			request.Header.Set("If-Match", ifMatch)
+		}
+		response := httptest.NewRecorder()
+		NewRouterWithTables(nil, "test", "strict", nil, service).ServeHTTP(response, request)
+		if response.Code != http.StatusBadRequest {
+			t.Errorf("If-Match %q status=%d body=%s; want 400", ifMatch, response.Code, response.Body.String())
+		}
+	}
+	if service.mutationCalls != 0 {
+		t.Fatalf("service mutation calls = %d for invalid If-Match", service.mutationCalls)
+	}
+}
+
+func TestStaleSessionRevisionMapsToConflict(t *testing.T) {
+	service := &stubTablesService{mutationErr: tables.ErrRevisionConflict}
+	request := httptest.NewRequest(http.MethodPost, "/table-order-sessions/00000000-0000-4000-8000-000000000001/items", strings.NewReader(`{"productId":"00000000-0000-4000-8000-000000000002","quantity":1}`))
+	request.Header.Set("X-Table-Participant-Token", "participant-secret")
+	request.Header.Set("If-Match", `"0"`)
+	response := httptest.NewRecorder()
+	NewRouterWithTables(nil, "test", "strict", nil, service).ServeHTTP(response, request)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"SESSION_REVISION_CONFLICT"`) {
+		t.Fatalf("stale revision status=%d body=%s; want 409 SESSION_REVISION_CONFLICT", response.Code, response.Body.String())
+	}
+}
+
+func TestInvalidBasketInputMapsToBadRequest(t *testing.T) {
+	service := &stubTablesService{mutationErr: tables.ErrInvalidInput}
+	request := httptest.NewRequest(http.MethodPost, "/table-order-sessions/00000000-0000-4000-8000-000000000001/items", strings.NewReader(`{"productId":"00000000-0000-4000-8000-000000000002","quantity":1,"observation":"too long"}`))
+	request.Header.Set("X-Table-Participant-Token", "participant-secret")
+	request.Header.Set("If-Match", `"0"`)
+	response := httptest.NewRecorder()
+	NewRouterWithTables(nil, "test", "strict", nil, service).ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("invalid basket input status=%d body=%s; want 400", response.Code, response.Body.String())
+	}
+}
+
+func TestParticipantObservationRequiresAStringField(t *testing.T) {
+	for _, body := range []string{`{}`, `{"observation":null}`} {
+		service := &stubTablesService{}
+		request := httptest.NewRequest(http.MethodPut, "/table-order-sessions/00000000-0000-4000-8000-000000000001/participants/me/observation", strings.NewReader(body))
+		request.Header.Set("X-Table-Participant-Token", "participant-secret")
+		request.Header.Set("If-Match", `"0"`)
+		response := httptest.NewRecorder()
+		NewRouterWithTables(nil, "test", "strict", nil, service).ServeHTTP(response, request)
+		if response.Code != http.StatusBadRequest || service.mutationCalls != 0 {
+			t.Errorf("observation body %s status=%d mutationCalls=%d; want 400 before service", body, response.Code, service.mutationCalls)
+		}
+	}
+}
+
+func TestSessionOrderSendAndConfirmAliasUseParticipantTokenAndRevision(t *testing.T) {
+	const sessionID = "00000000-0000-4000-8000-000000000001"
+	for _, test := range []struct {
+		name      string
+		path      string
+		confirmed bool
+	}{
+		{name: "send", path: "/table-order-sessions/" + sessionID + "/orders"},
+		{name: "confirm alias", path: "/table-order-sessions/" + sessionID + "/confirm", confirmed: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service := &stubTablesService{sentOrder: tables.SentOrder{CreatedOrder: orderdomain.CreatedOrder{
+				Order: orderdomain.Order{ID: "00000000-0000-4000-8000-000000000003", Status: orderdomain.StatusPendingWaitress}, TrackingToken: "tracking-secret",
+			}}}
+			request := httptest.NewRequest(http.MethodPost, test.path, nil)
+			request.Header.Set("X-Table-Participant-Token", "participant-secret")
+			request.Header.Set("If-Match", `"4"`)
+			response := httptest.NewRecorder()
+			NewRouterWithTables(nil, "test", "strict", nil, service).ServeHTTP(response, request)
+			containsConfirmed := strings.Contains(response.Body.String(), `"confirmed":true`)
+			if response.Code != http.StatusCreated || service.sendCalls != 1 || service.sendToken != "participant-secret" || service.mutationRevision != 4 || response.Header().Get("ETag") != `"5"` || !strings.Contains(response.Body.String(), `"trackingToken":"tracking-secret"`) || containsConfirmed != test.confirmed {
+				t.Fatalf("POST %s status=%d calls=%d revision=%d etag=%q body=%s", test.path, response.Code, service.sendCalls, service.mutationRevision, response.Header().Get("ETag"), response.Body.String())
+			}
+		})
 	}
 }

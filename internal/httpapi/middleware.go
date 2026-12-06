@@ -66,6 +66,7 @@ var corsAllowedHeaders = []string{
 	"Content-Type",
 	"X-Order-Tracking-Token",
 	"X-Table-Participant-Token",
+	"If-Match",
 }
 
 func corsMiddleware(origins []string, next http.Handler) http.Handler {

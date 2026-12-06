@@ -5,9 +5,11 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/auth"
+	orderdomain "github.com/lucasaugustodeveloper/cardapio-api-go/internal/orders"
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/tables"
 )
 
@@ -18,6 +20,13 @@ type TablesService interface {
 	Deactivate(context.Context, string) error
 	RotateQRToken(context.Context, string) (tables.CreatedTable, error)
 	Delete(context.Context, string) error
+	Join(context.Context, string, string) (tables.ParticipantEntry, error)
+	ReadSession(context.Context, string, string) (tables.SessionView, error)
+	AddItem(context.Context, string, string, int, tables.AddBasketItemInput) (tables.BasketMutation, error)
+	SetParticipantObservation(context.Context, string, string, int, string) (int, error)
+	RemoveItem(context.Context, string, string, int, string) (int, error)
+	Leave(context.Context, string, string, int) (int, error)
+	SendOrder(context.Context, string, string, int) (tables.SentOrder, error)
 }
 
 type tablesHandler struct {
@@ -32,7 +41,208 @@ func (h *tablesHandler) register(mux *http.ServeMux) {
 	mux.Handle("PATCH /tables/{id}/deactivate", h.managerOnly(endpoint(h.deactivate)))
 	mux.Handle("PATCH /tables/{id}/qr-token", h.managerOnly(endpoint(h.rotateQRToken)))
 	mux.Handle("DELETE /tables/{id}", h.managerOnly(endpoint(h.delete)))
+	mux.Handle("POST /table-order-sessions", endpoint(h.join))
+	mux.Handle("GET /table-order-sessions/{sessionId}", endpoint(h.readSession))
+	mux.Handle("POST /table-order-sessions/{sessionId}/items", endpoint(h.addItem))
+	mux.Handle("PUT /table-order-sessions/{sessionId}/participants/me/observation", endpoint(h.setObservation))
+	mux.Handle("DELETE /table-order-sessions/{sessionId}/items/{itemId}", endpoint(h.removeItem))
+	mux.Handle("POST /table-order-sessions/{sessionId}/leave", endpoint(h.leave))
+	mux.Handle("POST /table-order-sessions/{sessionId}/orders", endpoint(h.sendOrder))
+	mux.Handle("POST /table-order-sessions/{sessionId}/confirm", endpoint(h.confirmOrder))
 }
+
+func (h *tablesHandler) sendOrder(w http.ResponseWriter, r *http.Request) error {
+	return h.sendBasketOrder(w, r, false)
+}
+
+func (h *tablesHandler) confirmOrder(w http.ResponseWriter, r *http.Request) error {
+	return h.sendBasketOrder(w, r, true)
+}
+
+func (h *tablesHandler) sendBasketOrder(w http.ResponseWriter, r *http.Request, confirmed bool) error {
+	expectedRevision, err := parseIfMatch(r.Header.Get("If-Match"))
+	if err != nil {
+		return badRequest("A valid If-Match revision is required")
+	}
+	participantToken, err := participantTokenFromRequest(r)
+	if err != nil {
+		return err
+	}
+	sessionID := r.PathValue("sessionId")
+	if !uuidPattern.MatchString(sessionID) {
+		return badRequest("Invalid session id")
+	}
+	sent, err := h.service.SendOrder(r.Context(), sessionID, participantToken, expectedRevision)
+	if err != nil {
+		return tableError(err)
+	}
+	sent.Confirmed = confirmed
+	w.Header().Set("ETag", formatRevision(sent.Revision))
+	return writeJSON(w, http.StatusCreated, sent)
+}
+
+func (h *tablesHandler) join(w http.ResponseWriter, r *http.Request) error {
+	var input struct {
+		TableToken string `json:"tableToken"`
+		Name       string `json:"name"`
+	}
+	if err := decodeJSON(r, &input); err != nil {
+		return badRequest("Invalid request body")
+	}
+	entry, err := h.service.Join(r.Context(), input.TableToken, input.Name)
+	if err != nil {
+		return tableError(err)
+	}
+	return writeJSON(w, http.StatusCreated, entry)
+}
+
+func (h *tablesHandler) readSession(w http.ResponseWriter, r *http.Request) error {
+	sessionID := r.PathValue("sessionId")
+	if !uuidPattern.MatchString(sessionID) {
+		return badRequest("Invalid session id")
+	}
+	participantToken := r.Header.Get("X-Table-Participant-Token")
+	if participantToken == "" {
+		return tableError(tables.ErrInvalidParticipantToken)
+	}
+	view, err := h.service.ReadSession(r.Context(), sessionID, participantToken)
+	if err != nil {
+		return tableError(err)
+	}
+	w.Header().Set("ETag", formatRevision(view.Revision))
+	return writeJSON(w, http.StatusOK, view)
+}
+
+func (h *tablesHandler) addItem(w http.ResponseWriter, r *http.Request) error {
+	expectedRevision, err := parseIfMatch(r.Header.Get("If-Match"))
+	if err != nil {
+		return badRequest("A valid If-Match revision is required")
+	}
+	participantToken, err := participantTokenFromRequest(r)
+	if err != nil {
+		return err
+	}
+	sessionID := r.PathValue("sessionId")
+	if !uuidPattern.MatchString(sessionID) {
+		return badRequest("Invalid session id")
+	}
+	var input struct {
+		ProductID   string  `json:"productId"`
+		Quantity    int     `json:"quantity"`
+		Observation *string `json:"observation"`
+	}
+	if err := decodeJSON(r, &input); err != nil {
+		return badRequest("Invalid request body")
+	}
+	result, err := h.service.AddItem(r.Context(), sessionID, participantToken, expectedRevision, tables.AddBasketItemInput{
+		ProductID: input.ProductID, Quantity: input.Quantity, Observation: input.Observation,
+	})
+	if err != nil {
+		return tableError(err)
+	}
+	w.Header().Set("ETag", formatRevision(result.Revision))
+	return writeJSON(w, http.StatusOK, result)
+}
+
+func (h *tablesHandler) setObservation(w http.ResponseWriter, r *http.Request) error {
+	expectedRevision, err := parseIfMatch(r.Header.Get("If-Match"))
+	if err != nil {
+		return badRequest("A valid If-Match revision is required")
+	}
+	participantToken, err := participantTokenFromRequest(r)
+	if err != nil {
+		return err
+	}
+	sessionID := r.PathValue("sessionId")
+	if !uuidPattern.MatchString(sessionID) {
+		return badRequest("Invalid session id")
+	}
+	var input struct {
+		Observation *string `json:"observation"`
+	}
+	if err := decodeJSON(r, &input); err != nil {
+		return badRequest("Invalid request body")
+	}
+	if input.Observation == nil {
+		return badRequest("Invalid request body")
+	}
+	revision, err := h.service.SetParticipantObservation(r.Context(), sessionID, participantToken, expectedRevision, *input.Observation)
+	if err != nil {
+		return tableError(err)
+	}
+	w.Header().Set("ETag", formatRevision(revision))
+	return writeJSON(w, http.StatusOK, tables.RevisionResponse{Revision: revision})
+}
+
+func (h *tablesHandler) removeItem(w http.ResponseWriter, r *http.Request) error {
+	expectedRevision, err := parseIfMatch(r.Header.Get("If-Match"))
+	if err != nil {
+		return badRequest("A valid If-Match revision is required")
+	}
+	participantToken, err := participantTokenFromRequest(r)
+	if err != nil {
+		return err
+	}
+	sessionID, itemID := r.PathValue("sessionId"), r.PathValue("itemId")
+	if !uuidPattern.MatchString(sessionID) || !uuidPattern.MatchString(itemID) {
+		return badRequest("Invalid session or item id")
+	}
+	revision, err := h.service.RemoveItem(r.Context(), sessionID, participantToken, expectedRevision, itemID)
+	if err != nil {
+		return tableError(err)
+	}
+	w.Header().Set("ETag", formatRevision(revision))
+	return writeJSON(w, http.StatusOK, tables.RevisionResponse{Revision: revision})
+}
+
+func (h *tablesHandler) leave(w http.ResponseWriter, r *http.Request) error {
+	expectedRevision, err := parseIfMatch(r.Header.Get("If-Match"))
+	if err != nil {
+		return badRequest("A valid If-Match revision is required")
+	}
+	participantToken, err := participantTokenFromRequest(r)
+	if err != nil {
+		return err
+	}
+	sessionID := r.PathValue("sessionId")
+	if !uuidPattern.MatchString(sessionID) {
+		return badRequest("Invalid session id")
+	}
+	revision, err := h.service.Leave(r.Context(), sessionID, participantToken, expectedRevision)
+	if err != nil {
+		return tableError(err)
+	}
+	w.Header().Set("ETag", formatRevision(revision))
+	return writeJSON(w, http.StatusOK, tables.RevisionResponse{Revision: revision})
+}
+
+func participantTokenFromRequest(r *http.Request) (string, error) {
+	participantToken := strings.TrimSpace(r.Header.Get("X-Table-Participant-Token"))
+	if participantToken == "" {
+		return "", tableError(tables.ErrInvalidParticipantToken)
+	}
+	return participantToken, nil
+}
+
+func parseIfMatch(value string) (int, error) {
+	value = strings.TrimSpace(value)
+	if len(value) < 3 || value[0] != '"' || value[len(value)-1] != '"' {
+		return 0, errors.New("invalid If-Match revision")
+	}
+	digits := value[1 : len(value)-1]
+	for _, digit := range digits {
+		if digit < '0' || digit > '9' {
+			return 0, errors.New("invalid If-Match revision")
+		}
+	}
+	revision, err := strconv.Atoi(digits)
+	if err != nil {
+		return 0, errors.New("invalid If-Match revision")
+	}
+	return revision, nil
+}
+
+func formatRevision(revision int) string { return `"` + strconv.Itoa(revision) + `"` }
 
 func (h *tablesHandler) managerOnly(next http.Handler) http.Handler {
 	if h.auth == nil {
@@ -140,7 +350,31 @@ func tableError(err error) error {
 		return badRequest("Invalid table input")
 	case errors.Is(err, tables.ErrNotFound):
 		return &APIError{StatusCode: http.StatusNotFound, Message: "Table not found", ErrorName: "Not Found"}
+	case errors.Is(err, tables.ErrBasketItemNotFound):
+		return &APIError{StatusCode: http.StatusNotFound, Message: "Basket item not found", ErrorName: "Not Found"}
+	case errors.Is(err, tables.ErrSessionNotFound):
+		return &APIError{StatusCode: http.StatusNotFound, Message: "Table session not found", ErrorName: "Not Found"}
+	case errors.Is(err, tables.ErrInvalidParticipantToken):
+		return &APIError{StatusCode: http.StatusUnauthorized, Message: "Invalid participant token", ErrorName: "Unauthorized"}
+	case errors.Is(err, tables.ErrVisitNotOpen):
+		return &APIError{StatusCode: http.StatusConflict, Message: "Table visit is not open", ErrorName: "Conflict"}
+	case errors.Is(err, tables.ErrBasketTotalOutOfRange):
+		return &APIError{StatusCode: http.StatusUnprocessableEntity, Message: "Basket total is outside the supported range", ErrorName: "Unprocessable Entity"}
+	case errors.Is(err, tables.ErrEmptyBasket):
+		return &APIError{StatusCode: http.StatusConflict, Message: "Participant basket is empty", ErrorName: "Conflict", Code: "EMPTY_BASKET"}
+	case errors.Is(err, tables.ErrRevisionConflict):
+		return &APIError{StatusCode: http.StatusConflict, Message: "Table session revision is stale", ErrorName: "Conflict", Code: "SESSION_REVISION_CONFLICT"}
+	case errors.Is(err, tables.ErrUnavailableProduct):
+		return &APIError{StatusCode: http.StatusConflict, Message: "Product is unavailable", ErrorName: "Conflict", Code: "PRODUCT_UNAVAILABLE"}
+	case errors.Is(err, orderdomain.ErrInvalidInput):
+		return badRequest("Invalid table order")
+	case errors.Is(err, orderdomain.ErrTotalOutOfRange):
+		return &APIError{StatusCode: http.StatusUnprocessableEntity, Message: "Order total is outside the supported range", ErrorName: "Unprocessable Entity"}
 	default:
+		var unavailable orderdomain.UnavailableProductsError
+		if errors.As(err, &unavailable) {
+			return &APIError{StatusCode: http.StatusConflict, Message: "One or more products are unavailable", ErrorName: "Conflict", Code: "PRODUCTS_UNAVAILABLE", UnavailableProductIDs: unavailable.ProductIDs}
+		}
 		return err
 	}
 }

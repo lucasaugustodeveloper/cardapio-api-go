@@ -138,6 +138,14 @@ func TestOpenAPIDocumentDescribesRootCamelCaseAndErrorResponses(t *testing.T) {
 		{path: "/tables/{id}/deactivate", method: "patch"},
 		{path: "/tables/{id}/qr-token", method: "patch"},
 		{path: "/tables/{id}", method: "delete"},
+		{path: "/table-order-sessions", method: "post"},
+		{path: "/table-order-sessions/{sessionId}", method: "get"},
+		{path: "/table-order-sessions/{sessionId}/items", method: "post"},
+		{path: "/table-order-sessions/{sessionId}/participants/me/observation", method: "put"},
+		{path: "/table-order-sessions/{sessionId}/items/{itemId}", method: "delete"},
+		{path: "/table-order-sessions/{sessionId}/leave", method: "post"},
+		{path: "/table-order-sessions/{sessionId}/orders", method: "post"},
+		{path: "/table-order-sessions/{sessionId}/confirm", method: "post"},
 	} {
 		if document.Paths[route.path][route.method] == nil {
 			t.Errorf("OpenAPI omits %s %s", strings.ToUpper(route.method), route.path)
@@ -150,7 +158,7 @@ func TestOpenAPIDocumentDescribesRootCamelCaseAndErrorResponses(t *testing.T) {
 	if _, ok := rootProperties["version"]; !ok {
 		t.Errorf("RootResponse properties = %#v, want version", rootProperties)
 	}
-	for _, schema := range []string{"LoginResponse", "TeamMember", "CreateTeamMember", "Category", "Product", "ProductPage", "PageMeta", "CreateOrder", "CreateOrderItem", "CreatedOrder", "Order", "OrderItem", "OrderStatusUpdate", "OrdersSummary", "ApprovalsSummary", "WaiterApprovalCount"} {
+	for _, schema := range []string{"LoginResponse", "TeamMember", "CreateTeamMember", "Category", "Product", "ProductPage", "PageMeta", "CreateOrder", "CreateOrderItem", "CreatedOrder", "SentTableOrder", "ConfirmedTableOrder", "Order", "OrderItem", "OrderStatusUpdate", "OrdersSummary", "ApprovalsSummary", "WaiterApprovalCount"} {
 		if _, ok := document.Components.Schemas[schema]; !ok {
 			t.Errorf("OpenAPI omits %s schema", schema)
 		}

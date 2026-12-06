@@ -4,7 +4,7 @@
 
 A [especificação de referência, § 6](../CARDAPIO_API_PROJECT.md) define método, caminho, acesso, campos, filtros e efeitos de cada rota. Preservar também cookies, headers, nomes em camelCase, valores dos enums e distinção entre campo omitido e `null`. Manter os caminhos sem prefixo, `GET /` respondendo `200` com JSON `{"message":"Enjoy the silence...","version":"0.1.0"}`, Swagger em `/docs` e OpenAPI em `/docs-json`.
 
-Preservar o envelope de erro com `statusCode`, `message` e `error`, incluindo `code` ou `unavailableProductIds` quando aplicável. Validar entradas com 400, reproduzir 401/404 de credencial conforme a rota, 403 de perfil, 409 de conflito e 422 de total fora da faixa. Email duplicado retorna 409 com `EMAIL_ALREADY_IN_USE`. Conferir detalhes não explicitados, como o transporte da revisão, contra o OpenAPI ou exemplos observados da referência antes de fixar o contrato Go.
+Preservar o envelope de erro com `statusCode`, `message` e `error`, incluindo `code` ou `unavailableProductIds` quando aplicável. Validar entradas com 400, reproduzir 401/404 de credencial conforme a rota, 403 de perfil, 409 de conflito e 422 de total fora da faixa. Email duplicado retorna 409 com `EMAIL_ALREADY_IN_USE`. Para sessões de mesa, a leitura retorna `ETag: "{revision}"` e as mutações enviam o valor esperado em `If-Match`; divergências com a referência serão resolvidas na verificação de paridade antes de alterar esse contrato.
 
 ## Ambiente e credenciais
 
@@ -15,7 +15,7 @@ Preservar o envelope de erro com `statusCode`, `message` e `error`, incluindo `c
 | `CORS_ORIGINS` | Origens HTTP(S) exatas separadas por vírgulas, sem caminho ou barra final. Padrão local `http://localhost:5173`. Lista explícita obrigatória em produção. |
 | `AUTH_COOKIE_SAME_SITE` | Padrão `strict`. Permitir `none` somente em produção com HTTPS. |
 
-- Habilitar CORS com credenciais e os headers `Authorization`, `X-Order-Tracking-Token` e `X-Table-Participant-Token`. Exigir e verificar `Origin` no refresh e logout, inclusive quando a chamada vier de fora de um navegador.
+- Habilitar CORS com credenciais e os headers `Authorization`, `X-Order-Tracking-Token`, `X-Table-Participant-Token` e `If-Match`. Exigir e verificar `Origin` no refresh e logout, inclusive quando a chamada vier de fora de um navegador.
 - Aplicar o limite global de 100 requisições por 60 segundos. Conferir comportamento de excesso e identificação do cliente nos testes de paridade.
 - Assinar e validar JWT exclusivamente com HS256. Access token dura 15 minutos. Rotacionar refresh com janela de 7 dias e teto absoluto de 30 dias por família. Consumir o refresh e emitir seu sucessor atomicamente. O cookie `refresh_token` é HttpOnly, com caminho `/auth` e Secure em produção. Logout revoga o refresh presente, limpa o cookie e retorna 204.
 - Validar senhas de 12 a 128 caracteres no login e cadastro. Usar PBKDF2-HMAC-SHA256 com sal aleatório e 600.000 iterações para hashes de senha. Restringir cadastro/listagem de equipe a OWNER e MANAGER e os perfis gerenciados a MANAGER, WAITER e KITCHEN. Provisionar OWNER externamente ou via comando local, recusado em produção.

@@ -5,17 +5,30 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	orderdomain "github.com/lucasaugustodeveloper/cardapio-api-go/internal/orders"
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/tokens"
 )
 
 var (
-	ErrInvalidInput = errors.New("invalid table input")
-	ErrNotFound     = errors.New("table not found")
+	ErrInvalidInput            = errors.New("invalid table input")
+	ErrNotFound                = errors.New("table not found")
+	ErrInvalidParticipantToken = errors.New("invalid participant token")
+	ErrVisitNotOpen            = errors.New("table visit is not open")
+	ErrSessionNotFound         = errors.New("table session not found")
+	ErrBasketTotalOutOfRange   = errors.New("basket total is outside the supported range")
+	ErrRevisionConflict        = errors.New("table session revision is stale")
+	ErrUnavailableProduct      = errors.New("basket product is unavailable")
+	ErrBasketItemNotFound      = errors.New("basket item not found")
+	ErrEmptyBasket             = errors.New("participant basket is empty")
 )
+
+var tableUUIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 type Service struct{ db *sql.DB }
 
@@ -39,6 +52,78 @@ type Filters struct {
 	Active *bool
 	From   string
 	To     string
+}
+
+type ParticipantEntry struct {
+	SessionID        string `json:"sessionId"`
+	ParticipantID    string `json:"participantId"`
+	ParticipantToken string `json:"participantToken"`
+	Revision         int    `json:"revision"`
+}
+
+type SessionView struct {
+	SessionID        string               `json:"sessionId"`
+	TableID          string               `json:"tableId"`
+	Revision         int                  `json:"revision"`
+	Participants     []SessionParticipant `json:"participants"`
+	Orders           []SessionOrder       `json:"orders"`
+	BasketTotalCents int64                `json:"basketTotalCents"`
+}
+
+type SessionParticipant struct {
+	ID          string       `json:"id"`
+	Name        string       `json:"name"`
+	Observation *string      `json:"observation,omitempty"`
+	Items       []BasketItem `json:"items"`
+}
+
+type BasketItem struct {
+	ID             string  `json:"id"`
+	ProductID      string  `json:"productId"`
+	ProductName    string  `json:"productName"`
+	UnitPriceCents int32   `json:"unitPriceCents"`
+	Quantity       int     `json:"quantity"`
+	LineTotalCents int64   `json:"lineTotalCents"`
+	Observation    *string `json:"observation,omitempty"`
+}
+
+type SessionOrder struct {
+	ID         string             `json:"id"`
+	Status     string             `json:"status"`
+	TotalCents int64              `json:"totalCents"`
+	CreatedAt  time.Time          `json:"createdAt"`
+	Items      []SessionOrderItem `json:"items"`
+}
+
+type SessionOrderItem struct {
+	ID              string  `json:"id"`
+	ProductName     string  `json:"productName"`
+	UnitPriceCents  int32   `json:"unitPriceCents"`
+	Quantity        int     `json:"quantity"`
+	LineTotalCents  int32   `json:"lineTotalCents"`
+	ParticipantName *string `json:"participantName,omitempty"`
+	Observation     *string `json:"observation,omitempty"`
+}
+
+type AddBasketItemInput struct {
+	ProductID   string
+	Quantity    int
+	Observation *string
+}
+
+type BasketMutation struct {
+	Item     BasketItem `json:"item"`
+	Revision int        `json:"revision"`
+}
+
+type RevisionResponse struct {
+	Revision int `json:"revision"`
+}
+
+type SentOrder struct {
+	orderdomain.CreatedOrder
+	Revision  int  `json:"revision"`
+	Confirmed bool `json:"confirmed,omitempty"`
 }
 
 func (s *Service) Create(ctx context.Context, label string) (CreatedTable, error) {
@@ -82,6 +167,575 @@ func (s *Service) Resolve(ctx context.Context, token string) (Table, error) {
 		return Table{}, fmt.Errorf("resolve table QR: %w", err)
 	}
 	return result, nil
+}
+
+func (s *Service) Join(ctx context.Context, tableToken, name string) (ParticipantEntry, error) {
+	name = strings.TrimSpace(name)
+	if s == nil || s.db == nil {
+		return ParticipantEntry{}, errors.New("tables database is unavailable")
+	}
+	if tableToken == "" || utf8.RuneCountInString(name) < 1 || utf8.RuneCountInString(name) > 120 {
+		return ParticipantEntry{}, ErrInvalidInput
+	}
+	participantToken, err := tokens.Generate()
+	if err != nil {
+		return ParticipantEntry{}, fmt.Errorf("generate participant token: %w", err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ParticipantEntry{}, fmt.Errorf("begin table visit: %w", err)
+	}
+	defer tx.Rollback()
+	var tableID string
+	err = tx.QueryRowContext(ctx, `
+		SELECT "id"::text FROM "DiningTable"
+		WHERE "qrTokenHash" = $1 AND "active" = TRUE AND "deletedAt" IS NULL
+		FOR UPDATE`, tokens.Hash(tableToken)).Scan(&tableID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ParticipantEntry{}, ErrNotFound
+	}
+	if err != nil {
+		return ParticipantEntry{}, fmt.Errorf("lock table for visit: %w", err)
+	}
+
+	var accountID, accountStatus string
+	err = tx.QueryRowContext(ctx, `
+		SELECT "id"::text, "status" FROM "TableAccount"
+		WHERE "tableId" = $1 AND "status" IN ('OPEN', 'CLOSE_REQUESTED')
+		FOR UPDATE`, tableID).Scan(&accountID, &accountStatus)
+	if errors.Is(err, sql.ErrNoRows) {
+		if err := tx.QueryRowContext(ctx, `INSERT INTO "TableAccount" ("tableId", "status") VALUES ($1, 'OPEN') RETURNING "id"::text`, tableID).Scan(&accountID); err != nil {
+			return ParticipantEntry{}, fmt.Errorf("create table account: %w", err)
+		}
+		accountStatus = "OPEN"
+	} else if err != nil {
+		return ParticipantEntry{}, fmt.Errorf("load table account: %w", err)
+	}
+	if accountStatus != "OPEN" {
+		return ParticipantEntry{}, ErrVisitNotOpen
+	}
+
+	var result ParticipantEntry
+	var sessionRevision int
+	err = tx.QueryRowContext(ctx, `
+		SELECT "id"::text, "revision" FROM "TableOrderSession"
+		WHERE "tableId" = $1 AND "accountId" = $2 AND "isActive" = TRUE
+		FOR UPDATE`, tableID, accountID).Scan(&result.SessionID, &sessionRevision)
+	if errors.Is(err, sql.ErrNoRows) {
+		if err := tx.QueryRowContext(ctx, `
+			INSERT INTO "TableOrderSession" ("tableId", "accountId", "revision") VALUES ($1, $2, 0)
+			RETURNING "id"::text, "revision"`, tableID, accountID).Scan(&result.SessionID, &sessionRevision); err != nil {
+			return ParticipantEntry{}, fmt.Errorf("create table session: %w", err)
+		}
+	} else if err != nil {
+		return ParticipantEntry{}, fmt.Errorf("load active table session: %w", err)
+	}
+	if err := tx.QueryRowContext(ctx, `
+		INSERT INTO "TableOrderParticipant" ("sessionId", "name", "tokenHash") VALUES ($1, $2, $3)
+		RETURNING "id"::text`, result.SessionID, name, tokens.Hash(participantToken)).Scan(&result.ParticipantID); err != nil {
+		return ParticipantEntry{}, fmt.Errorf("create table participant: %w", err)
+	}
+	if err := tx.QueryRowContext(ctx, `
+		UPDATE "TableOrderSession" SET "revision" = "revision" + 1
+		WHERE "id" = $1 RETURNING "revision"`, result.SessionID).Scan(&result.Revision); err != nil {
+		return ParticipantEntry{}, fmt.Errorf("advance session revision: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return ParticipantEntry{}, fmt.Errorf("commit table visit: %w", err)
+	}
+	result.ParticipantToken = participantToken
+	return result, nil
+}
+
+func (s *Service) ReadSession(ctx context.Context, sessionID, participantToken string) (SessionView, error) {
+	if s == nil || s.db == nil {
+		return SessionView{}, errors.New("tables database is unavailable")
+	}
+	if sessionID == "" || participantToken == "" {
+		return SessionView{}, ErrInvalidParticipantToken
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return SessionView{}, fmt.Errorf("begin table session read: %w", err)
+	}
+	defer tx.Rollback()
+	var participantExists bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM "TableOrderParticipant" p
+			JOIN "TableOrderSession" s ON s."id" = p."sessionId"
+			WHERE p."tokenHash" = $1 AND p."sessionId" = $2 AND p."isActive" = TRUE AND s."isActive" = TRUE
+		)`, tokens.Hash(participantToken), sessionID).Scan(&participantExists); err != nil {
+		return SessionView{}, fmt.Errorf("authorize table session read: %w", err)
+	}
+	if !participantExists {
+		return SessionView{}, ErrInvalidParticipantToken
+	}
+	var result SessionView
+	err = tx.QueryRowContext(ctx, `
+		SELECT "id"::text, "tableId"::text, "revision"
+		FROM "TableOrderSession" WHERE "id" = $1 AND "isActive" = TRUE`, sessionID).
+		Scan(&result.SessionID, &result.TableID, &result.Revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SessionView{}, ErrSessionNotFound
+	}
+	if err != nil {
+		return SessionView{}, fmt.Errorf("load table session: %w", err)
+	}
+	result.Participants = make([]SessionParticipant, 0)
+	participantIndexes := make(map[string]int)
+	rows, err := tx.QueryContext(ctx, `
+		SELECT "id"::text, "name", "observation"
+		FROM "TableOrderParticipant"
+		WHERE "sessionId" = $1 AND "isActive" = TRUE
+		ORDER BY "name", "id"`, sessionID)
+	if err != nil {
+		return SessionView{}, fmt.Errorf("list session participants: %w", err)
+	}
+	for rows.Next() {
+		var participant SessionParticipant
+		var observation sql.NullString
+		if err := rows.Scan(&participant.ID, &participant.Name, &observation); err != nil {
+			rows.Close()
+			return SessionView{}, fmt.Errorf("scan session participant: %w", err)
+		}
+		if observation.Valid {
+			participant.Observation = &observation.String
+		}
+		participant.Items = make([]BasketItem, 0)
+		participantIndexes[participant.ID] = len(result.Participants)
+		result.Participants = append(result.Participants, participant)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return SessionView{}, fmt.Errorf("read session participants: %w", err)
+	}
+	rows.Close()
+	rows, err = tx.QueryContext(ctx, `
+		SELECT i."id"::text, i."participantId"::text, i."productId"::text, p."name", p."priceCents", i."quantity", i."observation"
+		FROM "TableOrderItem" i
+		JOIN "TableOrderParticipant" participant ON participant."id" = i."participantId" AND participant."isActive" = TRUE
+		JOIN "Product" p ON p."id" = i."productId"
+		WHERE participant."sessionId" = $1
+		ORDER BY i."createdAt", i."id"`, sessionID)
+	if err != nil {
+		return SessionView{}, fmt.Errorf("list session basket items: %w", err)
+	}
+	for rows.Next() {
+		var item BasketItem
+		var participantID string
+		var observation sql.NullString
+		if err := rows.Scan(&item.ID, &participantID, &item.ProductID, &item.ProductName, &item.UnitPriceCents, &item.Quantity, &observation); err != nil {
+			rows.Close()
+			return SessionView{}, fmt.Errorf("scan session basket item: %w", err)
+		}
+		if observation.Valid {
+			item.Observation = &observation.String
+		}
+		lineTotal := int64(item.UnitPriceCents) * int64(item.Quantity)
+		if lineTotal < 0 || math.MaxInt64-result.BasketTotalCents < lineTotal {
+			rows.Close()
+			return SessionView{}, ErrBasketTotalOutOfRange
+		}
+		item.LineTotalCents = lineTotal
+		result.BasketTotalCents += lineTotal
+		if index, found := participantIndexes[participantID]; found {
+			result.Participants[index].Items = append(result.Participants[index].Items, item)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return SessionView{}, fmt.Errorf("read session basket items: %w", err)
+	}
+	rows.Close()
+	result.Orders = make([]SessionOrder, 0)
+	orderRows, err := tx.QueryContext(ctx, `
+		SELECT "id"::text, "status", "totalCents", "createdAt"
+		FROM "Order" WHERE "sessionId" = $1 ORDER BY "createdAt", "id"`, sessionID)
+	if err != nil {
+		return SessionView{}, fmt.Errorf("list session orders: %w", err)
+	}
+	for orderRows.Next() {
+		var order SessionOrder
+		if err := orderRows.Scan(&order.ID, &order.Status, &order.TotalCents, &order.CreatedAt); err != nil {
+			orderRows.Close()
+			return SessionView{}, fmt.Errorf("scan session order: %w", err)
+		}
+		order.Items = make([]SessionOrderItem, 0)
+		result.Orders = append(result.Orders, order)
+	}
+	if err := orderRows.Err(); err != nil {
+		orderRows.Close()
+		return SessionView{}, fmt.Errorf("read session orders: %w", err)
+	}
+	orderRows.Close()
+	for i := range result.Orders {
+		items, err := loadSessionOrderItems(ctx, tx, result.Orders[i].ID)
+		if err != nil {
+			return SessionView{}, err
+		}
+		result.Orders[i].Items = items
+	}
+	if err := tx.Commit(); err != nil {
+		return SessionView{}, fmt.Errorf("finish table session read: %w", err)
+	}
+	return result, nil
+}
+
+func loadSessionOrderItems(ctx context.Context, tx *sql.Tx, orderID string) ([]SessionOrderItem, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT "id"::text, "productName", "unitPriceCents", "quantity", "lineTotalCents", "participantName", "observation"
+		FROM "OrderItem" WHERE "orderId" = $1 ORDER BY "createdAt", "id"`, orderID)
+	if err != nil {
+		return nil, fmt.Errorf("list table order items: %w", err)
+	}
+	defer rows.Close()
+	items := make([]SessionOrderItem, 0)
+	for rows.Next() {
+		var item SessionOrderItem
+		var participantName, observation sql.NullString
+		if err := rows.Scan(&item.ID, &item.ProductName, &item.UnitPriceCents, &item.Quantity, &item.LineTotalCents, &participantName, &observation); err != nil {
+			return nil, fmt.Errorf("scan table order item: %w", err)
+		}
+		if participantName.Valid {
+			item.ParticipantName = &participantName.String
+		}
+		if observation.Valid {
+			item.Observation = &observation.String
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read table order items: %w", err)
+	}
+	return items, nil
+}
+
+func (s *Service) AddItem(ctx context.Context, sessionID, participantToken string, expectedRevision int, input AddBasketItemInput) (BasketMutation, error) {
+	if !tableUUIDPattern.MatchString(input.ProductID) || input.Quantity < 1 || input.Quantity > 99 || !validObservation(input.Observation) {
+		return BasketMutation{}, ErrInvalidInput
+	}
+	tx, participantID, revision, err := s.beginParticipantMutation(ctx, sessionID, participantToken, expectedRevision)
+	if err != nil {
+		return BasketMutation{}, err
+	}
+	defer tx.Rollback()
+	var productName string
+	var unitPriceCents int32
+	err = tx.QueryRowContext(ctx, `
+		SELECT "name", "priceCents" FROM "Product"
+		WHERE "id" = $1 AND "available" = TRUE AND "deletedAt" IS NULL FOR SHARE`, input.ProductID).
+		Scan(&productName, &unitPriceCents)
+	if errors.Is(err, sql.ErrNoRows) {
+		return BasketMutation{}, ErrUnavailableProduct
+	}
+	if err != nil {
+		return BasketMutation{}, fmt.Errorf("load basket product: %w", err)
+	}
+	var observation any
+	if input.Observation != nil && *input.Observation != "" {
+		observation = *input.Observation
+	}
+	var result BasketMutation
+	result.Item.ProductID = input.ProductID
+	result.Item.ProductName = productName
+	result.Item.UnitPriceCents = unitPriceCents
+	result.Item.Quantity = input.Quantity
+	if observation != nil {
+		result.Item.Observation = input.Observation
+	}
+	result.Item.LineTotalCents = int64(unitPriceCents) * int64(input.Quantity)
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO "TableOrderItem" ("participantId", "productId", "quantity", "observation")
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT ("participantId", "productId") DO UPDATE SET "quantity" = EXCLUDED."quantity", "observation" = EXCLUDED."observation", "updatedAt" = now()
+		RETURNING "id"::text`, participantID, input.ProductID, input.Quantity, observation).Scan(&result.Item.ID)
+	if err != nil {
+		return BasketMutation{}, fmt.Errorf("upsert basket item: %w", err)
+	}
+	result.Revision, err = advanceSessionRevision(ctx, tx, sessionID, revision)
+	if err != nil {
+		return BasketMutation{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return BasketMutation{}, fmt.Errorf("commit basket mutation: %w", err)
+	}
+	return result, nil
+}
+
+func (s *Service) SetParticipantObservation(ctx context.Context, sessionID, participantToken string, expectedRevision int, observation string) (int, error) {
+	if utf8.RuneCountInString(observation) > 500 {
+		return 0, ErrInvalidInput
+	}
+	tx, participantID, revision, err := s.beginParticipantMutation(ctx, sessionID, participantToken, expectedRevision)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var stored any
+	if observation != "" {
+		stored = observation
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE "TableOrderParticipant" SET "observation" = $2 WHERE "id" = $1`, participantID, stored); err != nil {
+		return 0, fmt.Errorf("update participant observation: %w", err)
+	}
+	nextRevision, err := advanceSessionRevision(ctx, tx, sessionID, revision)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit participant observation: %w", err)
+	}
+	return nextRevision, nil
+}
+
+func (s *Service) RemoveItem(ctx context.Context, sessionID, participantToken string, expectedRevision int, itemID string) (int, error) {
+	if !tableUUIDPattern.MatchString(itemID) {
+		return 0, ErrInvalidInput
+	}
+	tx, participantID, revision, err := s.beginParticipantMutation(ctx, sessionID, participantToken, expectedRevision)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `DELETE FROM "TableOrderItem" WHERE "id" = $1 AND "participantId" = $2`, itemID, participantID)
+	if err != nil {
+		return 0, fmt.Errorf("remove basket item: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("read removed basket item count: %w", err)
+	}
+	if affected == 0 {
+		return 0, ErrBasketItemNotFound
+	}
+	nextRevision, err := advanceSessionRevision(ctx, tx, sessionID, revision)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit basket item removal: %w", err)
+	}
+	return nextRevision, nil
+}
+
+func (s *Service) Leave(ctx context.Context, sessionID, participantToken string, expectedRevision int) (int, error) {
+	tx, participantID, revision, err := s.beginParticipantMutation(ctx, sessionID, participantToken, expectedRevision)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM "TableOrderItem" WHERE "participantId" = $1`, participantID); err != nil {
+		return 0, fmt.Errorf("clear participant basket: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE "TableOrderParticipant" SET "isActive" = FALSE, "leftAt" = now() WHERE "id" = $1`, participantID); err != nil {
+		return 0, fmt.Errorf("deactivate participant: %w", err)
+	}
+	nextRevision, err := advanceSessionRevision(ctx, tx, sessionID, revision)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit participant leave: %w", err)
+	}
+	return nextRevision, nil
+}
+
+func (s *Service) SendOrder(ctx context.Context, sessionID, participantToken string, expectedRevision int) (SentOrder, error) {
+	tx, participantID, revision, err := s.beginParticipantMutation(ctx, sessionID, participantToken, expectedRevision)
+	if err != nil {
+		return SentOrder{}, err
+	}
+	defer tx.Rollback()
+	var tableID, accountID, participantName string
+	if err := tx.QueryRowContext(ctx, `
+		SELECT s."tableId"::text, s."accountId"::text, p."name"
+		FROM "TableOrderSession" s
+		JOIN "TableOrderParticipant" p ON p."id" = $2
+		WHERE s."id" = $1`, sessionID, participantID).Scan(&tableID, &accountID, &participantName); err != nil {
+		return SentOrder{}, fmt.Errorf("load participant visit for order: %w", err)
+	}
+	type basketRow struct {
+		productID   string
+		quantity    int
+		observation sql.NullString
+	}
+	input := orderdomain.CreateInput{CustomerName: participantName, Items: make([]orderdomain.CreateItem, 0)}
+	products := make(map[string]orderdomain.ProductPrice)
+	basket := make(map[string]basketRow)
+	rows, err := tx.QueryContext(ctx, `
+		SELECT i."productId"::text, i."quantity", i."observation", p."name", p."priceCents", p."available", (p."deletedAt" IS NOT NULL)
+		FROM "TableOrderItem" i
+		JOIN "Product" p ON p."id" = i."productId"
+		WHERE i."participantId" = $1
+		ORDER BY i."createdAt", i."id"
+		FOR SHARE OF p`, participantID)
+	if err != nil {
+		return SentOrder{}, fmt.Errorf("load participant basket for order: %w", err)
+	}
+	for rows.Next() {
+		var product orderdomain.ProductPrice
+		var item basketRow
+		if err := rows.Scan(&item.productID, &item.quantity, &item.observation, &product.Name, &product.PriceCents, &product.Available, &product.Deleted); err != nil {
+			rows.Close()
+			return SentOrder{}, fmt.Errorf("scan participant basket for order: %w", err)
+		}
+		product.ID = item.productID
+		products[item.productID] = product
+		basket[item.productID] = item
+		input.Items = append(input.Items, orderdomain.CreateItem{ProductID: item.productID, Quantity: item.quantity})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return SentOrder{}, fmt.Errorf("read participant basket for order: %w", err)
+	}
+	rows.Close()
+	if len(input.Items) == 0 {
+		return SentOrder{}, ErrEmptyBasket
+	}
+	if len(input.Items) > 50 {
+		return SentOrder{}, ErrInvalidInput
+	}
+	pricing, err := orderdomain.Calculate(input, products)
+	if err != nil {
+		return SentOrder{}, err
+	}
+	trackingToken, err := tokens.Generate()
+	if err != nil {
+		return SentOrder{}, fmt.Errorf("generate table order tracking token: %w", err)
+	}
+	created := orderdomain.CreatedOrder{}
+	created.CustomerName = participantName
+	created.Status = orderdomain.StatusPendingWaitress
+	created.SubtotalCents = pricing.SubtotalCents
+	created.TotalCents = pricing.SubtotalCents
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO "Order" ("tableId", "accountId", "sessionId", "participantId", "customerName", "status", "subtotalCents", "totalCents", "trackingTokenHash")
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8)
+		RETURNING "id"::text, "createdAt", "updatedAt"`, tableID, accountID, sessionID, participantID, participantName, created.Status, created.SubtotalCents, tokens.Hash(trackingToken)).
+		Scan(&created.ID, &created.CreatedAt, &created.UpdatedAt)
+	if err != nil {
+		return SentOrder{}, fmt.Errorf("insert table order: %w", err)
+	}
+	created.Items = make([]orderdomain.OrderItem, 0, len(pricing.Items))
+	for _, snapshot := range pricing.Items {
+		var item orderdomain.OrderItem
+		item.ProductID = snapshot.ProductID
+		item.ProductName = snapshot.ProductName
+		item.UnitPriceCents = snapshot.UnitPriceCents
+		item.Quantity = snapshot.Quantity
+		item.LineTotalCents = snapshot.LineTotalCents
+		nameSnapshot := participantName
+		item.ParticipantName = &nameSnapshot
+		basketItem := basket[snapshot.ProductID]
+		var observation any
+		if basketItem.observation.Valid {
+			observation = basketItem.observation.String
+			observationSnapshot := basketItem.observation.String
+			item.Observation = &observationSnapshot
+		}
+		if err := tx.QueryRowContext(ctx, `
+			INSERT INTO "OrderItem" ("orderId", "productId", "productName", "unitPriceCents", "quantity", "lineTotalCents", "participantId", "participantName", "observation")
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING "id"::text`,
+			created.ID, item.ProductID, item.ProductName, item.UnitPriceCents, item.Quantity, item.LineTotalCents, participantID, participantName, observation).
+			Scan(&item.ID); err != nil {
+			return SentOrder{}, fmt.Errorf("insert table order snapshot: %w", err)
+		}
+		created.Items = append(created.Items, item)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM "TableOrderItem" WHERE "participantId" = $1`, participantID); err != nil {
+		return SentOrder{}, fmt.Errorf("clear participant basket after send: %w", err)
+	}
+	nextRevision, err := advanceSessionRevision(ctx, tx, sessionID, revision)
+	if err != nil {
+		return SentOrder{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return SentOrder{}, fmt.Errorf("commit table order: %w", err)
+	}
+	created.TrackingToken = trackingToken
+	return SentOrder{CreatedOrder: created, Revision: nextRevision}, nil
+}
+
+func (s *Service) beginParticipantMutation(ctx context.Context, sessionID, participantToken string, expectedRevision int) (*sql.Tx, string, int, error) {
+	if s == nil || s.db == nil {
+		return nil, "", 0, errors.New("tables database is unavailable")
+	}
+	if !tableUUIDPattern.MatchString(sessionID) || participantToken == "" || expectedRevision < 0 {
+		return nil, "", 0, ErrInvalidInput
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, "", 0, fmt.Errorf("begin participant mutation: %w", err)
+	}
+	rollback := func(operationErr error) (*sql.Tx, string, int, error) {
+		_ = tx.Rollback()
+		return nil, "", 0, operationErr
+	}
+	var tableID string
+	err = tx.QueryRowContext(ctx, `SELECT "tableId"::text FROM "TableOrderSession" WHERE "id" = $1`, sessionID).Scan(&tableID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return rollback(ErrSessionNotFound)
+	}
+	if err != nil {
+		return rollback(fmt.Errorf("find table for participant mutation: %w", err))
+	}
+	var lockedTableID string
+	if err := tx.QueryRowContext(ctx, `SELECT "id"::text FROM "DiningTable" WHERE "id" = $1 FOR UPDATE`, tableID).Scan(&lockedTableID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return rollback(ErrSessionNotFound)
+		}
+		return rollback(fmt.Errorf("lock table for participant mutation: %w", err))
+	}
+	var currentRevision int
+	var accountStatus string
+	err = tx.QueryRowContext(ctx, `
+		SELECT s."revision", a."status"
+		FROM "TableOrderSession" s JOIN "TableAccount" a ON a."id" = s."accountId"
+		WHERE s."id" = $1 AND s."isActive" = TRUE
+		FOR UPDATE OF s, a`, sessionID).Scan(&currentRevision, &accountStatus)
+	if errors.Is(err, sql.ErrNoRows) {
+		return rollback(ErrSessionNotFound)
+	}
+	if err != nil {
+		return rollback(fmt.Errorf("lock active session and account: %w", err))
+	}
+	if accountStatus != "OPEN" {
+		return rollback(ErrVisitNotOpen)
+	}
+	var participantID string
+	err = tx.QueryRowContext(ctx, `
+		SELECT "id"::text FROM "TableOrderParticipant"
+		WHERE "sessionId" = $1 AND "tokenHash" = $2 AND "isActive" = TRUE
+		FOR UPDATE`, sessionID, tokens.Hash(participantToken)).Scan(&participantID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return rollback(ErrInvalidParticipantToken)
+	}
+	if err != nil {
+		return rollback(fmt.Errorf("authorize participant mutation: %w", err))
+	}
+	if currentRevision != expectedRevision {
+		return rollback(ErrRevisionConflict)
+	}
+	return tx, participantID, currentRevision, nil
+}
+
+func advanceSessionRevision(ctx context.Context, tx *sql.Tx, sessionID string, expectedRevision int) (int, error) {
+	var revision int
+	err := tx.QueryRowContext(ctx, `
+		UPDATE "TableOrderSession" SET "revision" = "revision" + 1
+		WHERE "id" = $1 AND "revision" = $2 RETURNING "revision"`, sessionID, expectedRevision).Scan(&revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrRevisionConflict
+	}
+	if err != nil {
+		return 0, fmt.Errorf("advance table session revision: %w", err)
+	}
+	return revision, nil
+}
+
+func validObservation(observation *string) bool {
+	return observation == nil || utf8.RuneCountInString(*observation) <= 500
 }
 
 func (s *Service) List(ctx context.Context, filters Filters) ([]Table, error) {

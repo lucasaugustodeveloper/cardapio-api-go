@@ -38,7 +38,7 @@ Cada caixa representa um resultado independente. Uma tarefa só deve ser marcada
 - [x] Criar mapeamento de erro para autorização negada. **Aceite:** retorna 403 no envelope documentado.
 - [x] Criar mapeamento de conflito de domínio/concorrência. **Aceite:** retorna 409 e preserva `code` quando definido.
 - [x] Criar mapeamento de valores fora de faixa. **Aceite:** retorna 422 no envelope documentado.
-- [x] Configurar CORS com credenciais e headers permitidos `Authorization`, `Content-Type`, `X-Order-Tracking-Token` e `X-Table-Participant-Token`. **Aceite:** só origens exatas da allowlist recebem permissão CORS e headers não listados não são concedidos.
+- [x] Configurar CORS com credenciais e headers permitidos `Authorization`, `Content-Type`, `X-Order-Tracking-Token`, `X-Table-Participant-Token` e `If-Match`. **Aceite:** só origens exatas da allowlist recebem permissão CORS e headers não listados não são concedidos.
 - [x] Exigir `Origin` permitido em refresh. **Aceite:** ausente ou não permitido retorna 403 `ORIGIN_NOT_ALLOWED`.
 - [x] Exigir `Origin` permitido em logout. **Aceite:** ausente ou não permitido retorna 403 `ORIGIN_NOT_ALLOWED`.
 - [x] Configurar limite global de 100 requisições por janela de 60 segundos. **Aceite:** a 101ª requisição recebe 429 no envelope e o limite atravessa rotas.
@@ -155,35 +155,35 @@ Cada caixa representa um resultado independente. Uma tarefa só deve ser marcada
 - [x] Implementar desativação de mesa. **Aceite:** `PATCH /tables/:id/deactivate` bloqueia resolução/entrada futura. Evidência: `internal/httpapi/tables.go`, `TestTableQRLifecycleOnPostgres`.
 - [x] Implementar rotação QR. **Aceite:** `PATCH /tables/:id/qr-token` invalida token antigo e retorna novo menuUrl. Evidência: `internal/httpapi/tables.go`, `TestTableQRLifecycleOnPostgres`.
 - [x] Implementar exclusão lógica de mesa. **Aceite:** `DELETE /tables/:id` desativa, revoga token e retorna 204. Evidência: `internal/httpapi/tables.go`, `TestTableQRLifecycleOnPostgres`.
-- [ ] Implementar entrada pública de participante por QR. **Aceite:** `POST /table-order-sessions` valida mesa/token e nome.
-- [ ] Criar conta OPEN e sessão na primeira entrada. **Aceite:** conta e sessão são criadas atomicamente.
-- [ ] Fazer entradas subsequentes juntarem a sessão ativa. **Aceite:** participantes da mesma visita recebem sessionId comum.
-- [ ] Emitir token individual de participante. **Aceite:** token aparece na resposta uma vez e somente hash persiste.
-- [ ] Implementar autenticação por `X-Table-Participant-Token`. **Aceite:** token dá acesso apenas à participação correspondente.
-- [ ] Implementar `GET /table-order-sessions/:sessionId`. **Aceite:** mostra participantes ativos, cestas, pedidos, revision e total de cestas.
-- [ ] Implementar validação de observação de item (máximo 500 caracteres). **Aceite:** acima do limite retorna 400.
-- [ ] Implementar validação de observação de participante (máximo 500 caracteres). **Aceite:** acima do limite retorna 400.
-- [ ] Implementar `POST /table-order-sessions/:sessionId/items`. **Aceite:** adiciona/atualiza item da cesta do participante autenticado.
-- [ ] Rejeitar produto indisponível/removido na cesta. **Aceite:** produto não é inserido nem atualizado.
-- [ ] Implementar unicidade de produto por participante na cesta. **Aceite:** nova adição do mesmo produto atualiza item existente.
-- [ ] Implementar quantidades de cesta entre 1 e 99. **Aceite:** limites inválidos são rejeitados.
-- [ ] Implementar `PUT /table-order-sessions/:sessionId/participants/me/observation`. **Aceite:** observação vazia limpa o campo.
-- [ ] Implementar `DELETE /table-order-sessions/:sessionId/items/:itemId`. **Aceite:** participante não remove item de outra pessoa.
-- [ ] Implementar `POST /table-order-sessions/:sessionId/leave`. **Aceite:** participante é desativado e sua cesta limpa atomicamente.
-- [ ] Incrementar `revision` em cada mutação da sessão. **Aceite:** leitura reflete revisão monotônica após escrita.
-- [ ] Exigir revisão esperada nas escritas conforme contrato. **Aceite:** revisão obsoleta retorna 409 sem modificar dados.
-- [ ] Serializar mutações concorrentes da mesma sessão. **Aceite:** não há perda de atualização nem revisão duplicada.
-- [ ] Testar token inválido/rotacionado, sessão ativa, isolamento e concorrência. **Aceite:** cenários automatizados cobrem acesso cruzado e corrida.
+- [x] Implementar entrada pública de participante por QR. **Aceite:** `POST /table-order-sessions` valida mesa/token e nome. Evidência: `internal/tables/service.go`, `TestJoinRejectsInvalidNamesAndInactiveQROnPostgres`, `TestPublicParticipantJoinReturnsOneTimeCredential`.
+- [x] Criar conta OPEN e sessão na primeira entrada. **Aceite:** conta e sessão são criadas atomicamente. Evidência: `TestConcurrentFirstEntriesShareOneOpenAccountAndSessionOnPostgres`.
+- [x] Fazer entradas subsequentes juntarem a sessão ativa. **Aceite:** participantes da mesma visita recebem sessionId comum. Evidência: `TestSessionReadSharesActiveParticipantsAndScopesParticipantTokenOnPostgres`.
+- [x] Emitir token individual de participante. **Aceite:** token aparece na resposta uma vez e somente hash persiste. Evidência: `TestConcurrentFirstEntriesShareOneOpenAccountAndSessionOnPostgres`, `TestPublicParticipantJoinReturnsOneTimeCredential`.
+- [x] Implementar autenticação por `X-Table-Participant-Token`. **Aceite:** token dá acesso apenas à participação correspondente. Evidência: `TestSessionReadRequiresParticipantTokenHeader`, `TestSessionReadSharesActiveParticipantsAndScopesParticipantTokenOnPostgres`.
+- [x] Implementar `GET /table-order-sessions/:sessionId`. **Aceite:** mostra participantes ativos, cestas, pedidos, revision e total de cestas. Evidência: `TestSessionReadSharesActiveParticipantsAndScopesParticipantTokenOnPostgres`, `TestSessionReadIncludesParticipantBasketsAndOrderSnapshotsOnPostgres`.
+- [x] Implementar validação de observação de item (máximo 500 caracteres). **Aceite:** acima do limite retorna 400. Evidência: `TestBasketMutationRejectsUnavailableProductsAndInvalidQuantitiesOnPostgres`.
+- [x] Implementar validação de observação de participante (máximo 500 caracteres). **Aceite:** acima do limite retorna 400. Evidência: `TestBasketMutationsEnforceOwnershipAndExpectedRevisionOnPostgres`.
+- [x] Implementar `POST /table-order-sessions/:sessionId/items`. **Aceite:** adiciona/atualiza item da cesta do participante autenticado. Evidência: `TestBasketMutationsEnforceOwnershipAndExpectedRevisionOnPostgres`, `TestBasketWriteUsesIfMatchRevisionAndReturnsNewETag`.
+- [x] Rejeitar produto indisponível/removido na cesta. **Aceite:** produto não é inserido nem atualizado. Evidência: `TestBasketMutationRejectsUnavailableProductsAndInvalidQuantitiesOnPostgres`.
+- [x] Implementar unicidade de produto por participante na cesta. **Aceite:** nova adição do mesmo produto atualiza item existente. Evidência: `TestBasketMutationsEnforceOwnershipAndExpectedRevisionOnPostgres`.
+- [x] Implementar quantidades de cesta entre 1 e 99. **Aceite:** limites inválidos são rejeitados. Evidência: `TestBasketQuantityBoundariesOneAndNinetyNineAreAcceptedOnPostgres`, `TestBasketMutationRejectsUnavailableProductsAndInvalidQuantitiesOnPostgres`.
+- [x] Implementar `PUT /table-order-sessions/:sessionId/participants/me/observation`. **Aceite:** observação vazia limpa o campo. Evidência: `TestBasketMutationsEnforceOwnershipAndExpectedRevisionOnPostgres`.
+- [x] Implementar `DELETE /table-order-sessions/:sessionId/items/:itemId`. **Aceite:** participante não remove item de outra pessoa. Evidência: `TestBasketMutationsEnforceOwnershipAndExpectedRevisionOnPostgres`.
+- [x] Implementar `POST /table-order-sessions/:sessionId/leave`. **Aceite:** participante é desativado e sua cesta limpa atomicamente. Evidência: `TestBasketMutationsEnforceOwnershipAndExpectedRevisionOnPostgres`.
+- [x] Incrementar `revision` em cada mutação da sessão. **Aceite:** leitura reflete revisão monotônica após escrita. Evidência: `TestConcurrentFirstEntriesShareOneOpenAccountAndSessionOnPostgres`, `TestBasketMutationsEnforceOwnershipAndExpectedRevisionOnPostgres`.
+- [x] Exigir revisão esperada nas escritas conforme contrato. **Aceite:** revisão obsoleta retorna 409 sem modificar dados. Evidência: `TestBasketMutationsEnforceOwnershipAndExpectedRevisionOnPostgres`, `TestStaleSessionRevisionMapsToConflict`, contrato `If-Match` em `CARDAPIO_API_PROJECT.md`.
+- [x] Serializar mutações concorrentes da mesma sessão. **Aceite:** não há perda de atualização nem revisão duplicada. Evidência: `TestConcurrentBasketMutationsWithSameRevisionHaveSingleWinnerOnPostgres`.
+- [x] Testar token inválido/rotacionado, sessão ativa, isolamento e concorrência. **Aceite:** cenários automatizados cobrem acesso cruzado e corrida. Evidência: `TestTableQRLifecycleOnPostgres`, `TestConcurrentFirstEntriesShareOneOpenAccountAndSessionOnPostgres`, `TestSessionReadSharesActiveParticipantsAndScopesParticipantTokenOnPostgres`, `TestConcurrentBasketMutationsWithSameRevisionHaveSingleWinnerOnPostgres`.
 
 ## Fase 7 — Envio de pedido QR e operações de mesa
 
-- [ ] Implementar envio de cesta por participante. **Aceite:** cria um pedido individual apenas com os itens daquela cesta.
-- [ ] Criar snapshots no envio de cesta. **Aceite:** nome/preço/participante/observação ficam congelados no pedido.
-- [ ] Limpar a cesta enviada na mesma transação da criação do pedido. **Aceite:** falha em qualquer etapa não deixa pedido/cesta parcialmente alterados.
-- [ ] Retornar tracking token no envio. **Aceite:** texto só retorna na resposta e hash é persistido.
-- [ ] Implementar `POST /table-order-sessions/:sessionId/orders`. **Aceite:** exige token próprio e rejeita sessão/conta bloqueada.
-- [ ] Implementar alias legado `/table-order-sessions/:sessionId/confirm`. **Aceite:** mesmo efeito de envio e resposta acrescenta `confirmed:true`.
-- [ ] Implementar cancelamento pelo participante criador. **Aceite:** cancela antes de PREPARING; depois disso retorna conflito/negação conforme contrato.
+- [x] Implementar envio de cesta por participante. **Aceite:** cria um pedido individual apenas com os itens daquela cesta. Evidência: `TestSendBasketCreatesIndividualOrderSnapshotsAndPreservesOtherBasketOnPostgres`.
+- [x] Criar snapshots no envio de cesta. **Aceite:** nome/preço/participante/observação ficam congelados no pedido. Evidência: `TestSendBasketCreatesIndividualOrderSnapshotsAndPreservesOtherBasketOnPostgres`.
+- [x] Limpar a cesta enviada na mesma transação da criação do pedido. **Aceite:** falha em qualquer etapa não deixa pedido/cesta parcialmente alterados. Evidência: `TestSendBasketCreatesIndividualOrderSnapshotsAndPreservesOtherBasketOnPostgres`, `TestSendBasketRollsBackOrderAndKeepsBasketWhenSnapshotInsertFailsOnPostgres`.
+- [x] Retornar tracking token no envio. **Aceite:** texto só retorna na resposta e hash é persistido. Evidência: `TestSendBasketCreatesIndividualOrderSnapshotsAndPreservesOtherBasketOnPostgres`, `TestSessionOrderSendAndConfirmAliasUseParticipantTokenAndRevision`.
+- [x] Implementar `POST /table-order-sessions/:sessionId/orders`. **Aceite:** exige token próprio e rejeita sessão/conta bloqueada. Evidência: `TestSendBasketRejectsEmptyOrUnavailableBasketWithoutClearingItOnPostgres`, `TestSessionOrderSendAndConfirmAliasUsesParticipantTokenAndRevision`.
+- [x] Implementar alias legado `/table-order-sessions/:sessionId/confirm`. **Aceite:** mesmo efeito de envio e resposta acrescenta `confirmed:true`. Evidência: `TestSessionOrderSendAndConfirmAliasUsesParticipantTokenAndRevision`.
+- [x] Implementar cancelamento pelo participante criador. **Aceite:** cancela antes de PREPARING; depois disso retorna conflito/negação conforme contrato. Evidência: `TestSendBasketCreatesIndividualOrderSnapshotsAndPreservesOtherBasketOnPostgres`, `TestParticipantCancellationRequiresOwnerTokenAndStopsAtPreparation`.
 - [ ] Implementar `GET /tables/:tableId/orders`. **Aceite:** OWNER/MANAGER/WAITER veem pedidos não cancelados da conta ativa, inclusive pendentes, com total correspondente.
 - [ ] Implementar envio para cozinha em lote. **Aceite:** aprova todos pendentes da conta em transação e registra auditoria individual.
 - [ ] Implementar cancelamento em lote. **Aceite:** cancela todos PENDING_WAITRESS/SENT_TO_KITCHEN da conta em transação.

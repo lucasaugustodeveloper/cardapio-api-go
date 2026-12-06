@@ -30,12 +30,14 @@ const (
 )
 
 type OrderItem struct {
-	ID             string `json:"id"`
-	ProductID      string `json:"productId"`
-	ProductName    string `json:"productName"`
-	UnitPriceCents int32  `json:"unitPriceCents"`
-	Quantity       int    `json:"quantity"`
-	LineTotalCents int32  `json:"lineTotalCents"`
+	ID              string  `json:"id"`
+	ProductID       string  `json:"productId"`
+	ProductName     string  `json:"productName"`
+	UnitPriceCents  int32   `json:"unitPriceCents"`
+	Quantity        int     `json:"quantity"`
+	LineTotalCents  int32   `json:"lineTotalCents"`
+	ParticipantName *string `json:"participantName,omitempty"`
+	Observation     *string `json:"observation,omitempty"`
 }
 
 type Order struct {
@@ -504,7 +506,7 @@ func loadOrderItems(ctx context.Context, queryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, orderID string) ([]OrderItem, error) {
 	rows, err := queryer.QueryContext(ctx, `
-		SELECT "id"::text, "productId"::text, "productName", "unitPriceCents", "quantity", "lineTotalCents"
+		SELECT "id"::text, COALESCE("productId"::text, ''), "productName", "unitPriceCents", "quantity", "lineTotalCents", "participantName", "observation"
 		FROM "OrderItem" WHERE "orderId" = $1 ORDER BY "createdAt", "id"`, orderID)
 	if err != nil {
 		return nil, fmt.Errorf("load order items: %w", err)
@@ -513,8 +515,15 @@ func loadOrderItems(ctx context.Context, queryer interface {
 	items := make([]OrderItem, 0)
 	for rows.Next() {
 		var item OrderItem
-		if err := rows.Scan(&item.ID, &item.ProductID, &item.ProductName, &item.UnitPriceCents, &item.Quantity, &item.LineTotalCents); err != nil {
+		var participantName, observation sql.NullString
+		if err := rows.Scan(&item.ID, &item.ProductID, &item.ProductName, &item.UnitPriceCents, &item.Quantity, &item.LineTotalCents, &participantName, &observation); err != nil {
 			return nil, fmt.Errorf("scan order item: %w", err)
+		}
+		if participantName.Valid {
+			item.ParticipantName = &participantName.String
+		}
+		if observation.Valid {
+			item.Observation = &observation.String
 		}
 		items = append(items, item)
 	}

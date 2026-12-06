@@ -92,7 +92,7 @@ func TestCORSMiddlewareAllowsOnlyConfiguredOriginAndHeaders(t *testing.T) {
 		request := httptest.NewRequest(http.MethodOptions, "/auth/refresh", nil)
 		request.Header.Set("Origin", "https://menu.example.com")
 		request.Header.Set("Access-Control-Request-Method", http.MethodPost)
-		request.Header.Set("Access-Control-Request-Headers", "authorization, content-type, x-order-tracking-token")
+		request.Header.Set("Access-Control-Request-Headers", "authorization, content-type, x-order-tracking-token, x-table-participant-token, if-match")
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
 
@@ -105,7 +105,7 @@ func TestCORSMiddlewareAllowsOnlyConfiguredOriginAndHeaders(t *testing.T) {
 		if got := response.Header().Get("Access-Control-Allow-Credentials"); got != "true" {
 			t.Errorf("Access-Control-Allow-Credentials = %q, want true", got)
 		}
-		if got := strings.ToLower(response.Header().Get("Access-Control-Allow-Headers")); !strings.Contains(got, "authorization") || !strings.Contains(got, "x-order-tracking-token") {
+		if got := strings.ToLower(response.Header().Get("Access-Control-Allow-Headers")); !strings.Contains(got, "authorization") || !strings.Contains(got, "x-order-tracking-token") || !strings.Contains(got, "x-table-participant-token") || !strings.Contains(got, "if-match") {
 			t.Errorf("Access-Control-Allow-Headers = %q, want permitted headers", got)
 		}
 	})

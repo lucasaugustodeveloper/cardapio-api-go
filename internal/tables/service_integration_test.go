@@ -4,12 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	orderdomain "github.com/lucasaugustodeveloper/cardapio-api-go/internal/orders"
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/postgres"
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/tokens"
 	"github.com/lucasaugustodeveloper/cardapio-api-go/migrations"
@@ -122,6 +125,691 @@ func TestTableCreateAndFiltersRejectInvalidInput(t *testing.T) {
 	if _, err := service.List(ctx, Filters{From: "bad", To: "2026-12-07T00:00:00Z"}); !errors.Is(err, ErrInvalidInput) {
 		t.Errorf("List(invalid date range) error = %v, want ErrInvalidInput", err)
 	}
+}
+
+func TestConcurrentFirstEntriesShareOneOpenAccountAndSessionOnPostgres(t *testing.T) {
+	db := openTablesTestDatabase(t)
+	ctx := context.Background()
+	service := NewService(db)
+	table, err := service.Create(ctx, "Concurrent visit")
+	if err != nil {
+		t.Fatalf("Create(table): %v", err)
+	}
+	t.Cleanup(func() { cleanupVisitTestData(t, db, table.ID) })
+
+	const count = 8
+	type result struct {
+		participant ParticipantEntry
+		err         error
+	}
+	results := make(chan result, count)
+	var start sync.WaitGroup
+	start.Add(1)
+	var workers sync.WaitGroup
+	for i := 0; i < count; i++ {
+		workers.Add(1)
+		go func(i int) {
+			defer workers.Done()
+			start.Wait()
+			participant, err := service.Join(ctx, table.Token, fmt.Sprintf("Guest %d", i))
+			results <- result{participant: participant, err: err}
+		}(i)
+	}
+	start.Done()
+	workers.Wait()
+	close(results)
+
+	participantIDs := make(map[string]bool, count)
+	tokensSeen := make(map[string]bool, count)
+	sessionID := ""
+	for result := range results {
+		if result.err != nil {
+			t.Fatalf("Join() error = %v", result.err)
+		}
+		participant := result.participant
+		if sessionID == "" {
+			sessionID = participant.SessionID
+		} else if participant.SessionID != sessionID {
+			t.Errorf("concurrent participant sessionId = %q, want shared session %q", participant.SessionID, sessionID)
+		}
+		if participantIDs[participant.ParticipantID] || participant.ParticipantToken == "" || tokensSeen[participant.ParticipantToken] {
+			t.Errorf("participant identity/token was empty or repeated: %+v", participant)
+		}
+		participantIDs[participant.ParticipantID] = true
+		tokensSeen[participant.ParticipantToken] = true
+		var storedHash []byte
+		if err := db.QueryRowContext(ctx, `SELECT "tokenHash" FROM "TableOrderParticipant" WHERE "id" = $1`, participant.ParticipantID).Scan(&storedHash); err != nil {
+			t.Fatalf("read participant token hash: %v", err)
+		}
+		if !tokens.Matches(storedHash, participant.ParticipantToken) {
+			t.Errorf("participant token was not stored as its SHA-256 hash")
+		}
+	}
+	var accountCount, sessionCount, participantCount int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM "TableAccount" WHERE "tableId" = $1 AND "status" = 'OPEN'`, table.ID).Scan(&accountCount); err != nil {
+		t.Fatalf("count active accounts: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM "TableOrderSession" WHERE "tableId" = $1 AND "isActive"`, table.ID).Scan(&sessionCount); err != nil {
+		t.Fatalf("count active sessions: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM "TableOrderParticipant" WHERE "sessionId" = $1 AND "isActive"`, sessionID).Scan(&participantCount); err != nil {
+		t.Fatalf("count active participants: %v", err)
+	}
+	if accountCount != 1 || sessionCount != 1 || participantCount != count {
+		t.Fatalf("active visits = accounts:%d sessions:%d participants:%d; want 1, 1, %d", accountCount, sessionCount, participantCount, count)
+	}
+}
+
+func TestSessionReadSharesActiveParticipantsAndScopesParticipantTokenOnPostgres(t *testing.T) {
+	db := openTablesTestDatabase(t)
+	ctx := context.Background()
+	service := NewService(db)
+	firstTable, err := service.Create(ctx, "Shared visit")
+	if err != nil {
+		t.Fatalf("Create(first table): %v", err)
+	}
+	secondTable, err := service.Create(ctx, "Separate visit")
+	if err != nil {
+		t.Fatalf("Create(second table): %v", err)
+	}
+	t.Cleanup(func() {
+		cleanupVisitTestData(t, db, firstTable.ID)
+		cleanupVisitTestData(t, db, secondTable.ID)
+	})
+
+	first, err := service.Join(ctx, firstTable.Token, "Alice")
+	if err != nil {
+		t.Fatalf("Join(first participant): %v", err)
+	}
+	second, err := service.Join(ctx, firstTable.Token, "Bob")
+	if err != nil {
+		t.Fatalf("Join(second participant): %v", err)
+	}
+	if second.SessionID != first.SessionID {
+		t.Fatalf("second participant sessionId = %q, want %q", second.SessionID, first.SessionID)
+	}
+	left, err := service.Join(ctx, firstTable.Token, "Carlos")
+	if err != nil {
+		t.Fatalf("Join(participant who left): %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE "TableOrderParticipant" SET "isActive" = FALSE, "leftAt" = now() WHERE "id" = $1`, left.ParticipantID); err != nil {
+		t.Fatalf("deactivate participant fixture: %v", err)
+	}
+	otherSession, err := service.Join(ctx, secondTable.Token, "Mallory")
+	if err != nil {
+		t.Fatalf("Join(other session): %v", err)
+	}
+
+	view, err := service.ReadSession(ctx, first.SessionID, first.ParticipantToken)
+	if err != nil {
+		t.Fatalf("ReadSession(authorized participant): %v", err)
+	}
+	if view.SessionID != first.SessionID || view.Revision != 3 || len(view.Participants) != 2 || len(view.Orders) != 0 || view.BasketTotalCents != 0 {
+		t.Fatalf("ReadSession() = %+v; want active participants, revision 3 and empty order/basket totals", view)
+	}
+	if view.Participants[0].Name != "Alice" || view.Participants[1].Name != "Bob" {
+		t.Errorf("participants = %+v; want stable name order Alice, Bob", view.Participants)
+	}
+	if _, err := service.ReadSession(ctx, first.SessionID, otherSession.ParticipantToken); !errors.Is(err, ErrInvalidParticipantToken) {
+		t.Errorf("ReadSession(cross-session token) error = %v, want ErrInvalidParticipantToken", err)
+	}
+	if _, err := service.ReadSession(ctx, first.SessionID, "invalid-token"); !errors.Is(err, ErrInvalidParticipantToken) {
+		t.Errorf("ReadSession(invalid token) error = %v, want ErrInvalidParticipantToken", err)
+	}
+}
+
+func TestJoinRejectsInvalidNamesAndInactiveQROnPostgres(t *testing.T) {
+	db := openTablesTestDatabase(t)
+	ctx := context.Background()
+	service := NewService(db)
+	for _, name := range []string{"", "   ", strings.Repeat("x", 121)} {
+		if _, err := service.Join(ctx, "some-token", name); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("Join(name length %d) error = %v, want ErrInvalidInput", len(name), err)
+		}
+	}
+	if _, err := service.Join(ctx, "invalid-token", "Alice"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Join(invalid QR) error = %v, want ErrNotFound", err)
+	}
+	table, err := service.Create(ctx, "Inactive QR")
+	if err != nil {
+		t.Fatalf("Create(table): %v", err)
+	}
+	t.Cleanup(func() { cleanupVisitTestData(t, db, table.ID) })
+	if err := service.Deactivate(ctx, table.ID); err != nil {
+		t.Fatalf("Deactivate(): %v", err)
+	}
+	if _, err := service.Join(ctx, table.Token, "Alice"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Join(inactive QR) error = %v, want ErrNotFound", err)
+	}
+	var accountCount int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM "TableAccount" WHERE "tableId" = $1`, table.ID).Scan(&accountCount); err != nil {
+		t.Fatalf("count accounts after rejected entry: %v", err)
+	}
+	if accountCount != 0 {
+		t.Fatalf("rejected QR entry created %d accounts; want none", accountCount)
+	}
+}
+
+func TestBasketMutationsEnforceOwnershipAndExpectedRevisionOnPostgres(t *testing.T) {
+	db := openTablesTestDatabase(t)
+	ctx := context.Background()
+	service := NewService(db)
+	table, err := service.Create(ctx, "Basket visit")
+	if err != nil {
+		t.Fatalf("Create(table): %v", err)
+	}
+	t.Cleanup(func() { cleanupVisitTestData(t, db, table.ID) })
+	alice, err := service.Join(ctx, table.Token, "Alice")
+	if err != nil {
+		t.Fatalf("Join(Alice): %v", err)
+	}
+	bob, err := service.Join(ctx, table.Token, "Bob")
+	if err != nil {
+		t.Fatalf("Join(Bob): %v", err)
+	}
+	categoryID, productID := createTableTestProduct(t, ctx, db, "Available soup", 325, true)
+	t.Cleanup(func() {
+		cleanupVisitTestData(t, db, table.ID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Product" WHERE "id" = $1`, productID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Category" WHERE "id" = $1`, categoryID)
+	})
+
+	mutation, err := service.AddItem(ctx, alice.SessionID, alice.ParticipantToken, bob.Revision, AddBasketItemInput{ProductID: productID, Quantity: 2, Observation: stringPointer("extra limão")})
+	if err != nil || mutation.Revision != 3 || mutation.Item.LineTotalCents != 650 {
+		t.Fatalf("AddItem() = %+v, %v; want revision 3 and 650 cents", mutation, err)
+	}
+	updated, err := service.AddItem(ctx, alice.SessionID, alice.ParticipantToken, mutation.Revision, AddBasketItemInput{ProductID: productID, Quantity: 3})
+	if err != nil || updated.Item.ID != mutation.Item.ID || updated.Revision != 4 || updated.Item.Quantity != 3 || updated.Item.Observation != nil {
+		t.Fatalf("AddItem(existing product) = %+v, %v; want update same row and clear omitted observation", updated, err)
+	}
+	if _, err := service.AddItem(ctx, alice.SessionID, alice.ParticipantToken, mutation.Revision, AddBasketItemInput{ProductID: productID, Quantity: 4}); !errors.Is(err, ErrRevisionConflict) {
+		t.Fatalf("AddItem(stale revision) error = %v, want ErrRevisionConflict", err)
+	}
+	readAfterConflict, err := service.ReadSession(ctx, alice.SessionID, alice.ParticipantToken)
+	if err != nil || len(readAfterConflict.Participants) != 2 || len(readAfterConflict.Participants[0].Items) != 1 || readAfterConflict.Participants[0].Items[0].Quantity != 3 || readAfterConflict.Revision != updated.Revision {
+		t.Fatalf("session after stale write = %+v, %v; want original basket and revision preserved", readAfterConflict, err)
+	}
+	if _, err := service.RemoveItem(ctx, bob.SessionID, bob.ParticipantToken, updated.Revision, updated.Item.ID); !errors.Is(err, ErrBasketItemNotFound) {
+		t.Fatalf("RemoveItem(other participant item) error = %v, want ErrBasketItemNotFound", err)
+	}
+
+	longObservation := strings.Repeat("x", 500)
+	observationRevision, err := service.SetParticipantObservation(ctx, alice.SessionID, alice.ParticipantToken, updated.Revision, longObservation)
+	if err != nil || observationRevision != 5 {
+		t.Fatalf("SetParticipantObservation(500 chars) revision=%d error=%v; want revision 5", observationRevision, err)
+	}
+	if _, err := service.SetParticipantObservation(ctx, alice.SessionID, alice.ParticipantToken, observationRevision, strings.Repeat("x", 501)); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("SetParticipantObservation(501 chars) error = %v, want ErrInvalidInput", err)
+	}
+	clearedRevision, err := service.SetParticipantObservation(ctx, alice.SessionID, alice.ParticipantToken, observationRevision, "")
+	if err != nil || clearedRevision != 6 {
+		t.Fatalf("SetParticipantObservation(empty) revision=%d error=%v; want revision 6", clearedRevision, err)
+	}
+	var observationIsNull bool
+	if err := db.QueryRowContext(ctx, `SELECT "observation" IS NULL FROM "TableOrderParticipant" WHERE "id" = $1`, alice.ParticipantID).Scan(&observationIsNull); err != nil || !observationIsNull {
+		t.Fatalf("participant observation is NULL = %v, error = %v; want empty input to clear it", observationIsNull, err)
+	}
+	removedRevision, err := service.RemoveItem(ctx, alice.SessionID, alice.ParticipantToken, clearedRevision, updated.Item.ID)
+	if err != nil || removedRevision != 7 {
+		t.Fatalf("RemoveItem(own item) revision=%d error=%v; want revision 7", removedRevision, err)
+	}
+	if _, err := service.AddItem(ctx, alice.SessionID, alice.ParticipantToken, removedRevision, AddBasketItemInput{ProductID: productID, Quantity: 2}); err != nil {
+		t.Fatalf("AddItem(before leaving): %v", err)
+	}
+	leftRevision, err := service.Leave(ctx, alice.SessionID, alice.ParticipantToken, removedRevision+1)
+	if err != nil || leftRevision != 9 {
+		t.Fatalf("Leave() revision=%d error=%v; want revision 9", leftRevision, err)
+	}
+	view, err := service.ReadSession(ctx, bob.SessionID, bob.ParticipantToken)
+	if err != nil || len(view.Participants) != 1 || view.Participants[0].Name != "Bob" || view.BasketTotalCents != 0 || view.Revision != leftRevision {
+		t.Fatalf("ReadSession(after leave) = %+v, %v; want Bob only, empty basket and revision %d", view, err, leftRevision)
+	}
+	if _, err := service.ReadSession(ctx, alice.SessionID, alice.ParticipantToken); !errors.Is(err, ErrInvalidParticipantToken) {
+		t.Fatalf("ReadSession(left participant) error = %v, want ErrInvalidParticipantToken", err)
+	}
+}
+
+func TestBasketMutationRejectsUnavailableProductsAndInvalidQuantitiesOnPostgres(t *testing.T) {
+	db := openTablesTestDatabase(t)
+	ctx := context.Background()
+	service := NewService(db)
+	table, err := service.Create(ctx, "Basket validation")
+	if err != nil {
+		t.Fatalf("Create(table): %v", err)
+	}
+	t.Cleanup(func() { cleanupVisitTestData(t, db, table.ID) })
+	participant, err := service.Join(ctx, table.Token, "Alice")
+	if err != nil {
+		t.Fatalf("Join(): %v", err)
+	}
+	categoryID, unavailableID := createTableTestProduct(t, ctx, db, "Unavailable soup", 100, false)
+	deletedCategoryID, deletedID := createTableTestProduct(t, ctx, db, "Deleted soup", 100, true)
+	updateCategoryID, updateProductID := createTableTestProduct(t, ctx, db, "Soup becoming unavailable", 100, true)
+	if _, err := db.ExecContext(ctx, `UPDATE "Product" SET "deletedAt" = now() WHERE "id" = $1`, deletedID); err != nil {
+		t.Fatalf("soft-delete product fixture: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanupVisitTestData(t, db, table.ID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Product" WHERE "id" = $1`, unavailableID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Product" WHERE "id" = $1`, deletedID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Category" WHERE "id" = $1`, categoryID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Category" WHERE "id" = $1`, deletedCategoryID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Product" WHERE "id" = $1`, updateProductID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Category" WHERE "id" = $1`, updateCategoryID)
+	})
+	for _, quantity := range []int{0, -1, 100} {
+		if _, err := service.AddItem(ctx, participant.SessionID, participant.ParticipantToken, participant.Revision, AddBasketItemInput{ProductID: unavailableID, Quantity: quantity}); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("AddItem(quantity=%d) error = %v, want ErrInvalidInput", quantity, err)
+		}
+	}
+	if _, err := service.AddItem(ctx, participant.SessionID, participant.ParticipantToken, participant.Revision, AddBasketItemInput{ProductID: unavailableID, Quantity: 1}); !errors.Is(err, ErrUnavailableProduct) {
+		t.Fatalf("AddItem(unavailable product) error = %v, want ErrUnavailableProduct", err)
+	}
+	if _, err := service.AddItem(ctx, participant.SessionID, participant.ParticipantToken, participant.Revision, AddBasketItemInput{ProductID: deletedID, Quantity: 1}); !errors.Is(err, ErrUnavailableProduct) {
+		t.Fatalf("AddItem(deleted product) error = %v, want ErrUnavailableProduct", err)
+	}
+	if _, err := service.AddItem(ctx, participant.SessionID, participant.ParticipantToken, participant.Revision, AddBasketItemInput{ProductID: "not-a-uuid", Quantity: 1}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("AddItem(invalid product id) error = %v, want ErrInvalidInput", err)
+	}
+	initial, err := service.AddItem(ctx, participant.SessionID, participant.ParticipantToken, participant.Revision, AddBasketItemInput{ProductID: updateProductID, Quantity: 2})
+	if err != nil {
+		t.Fatalf("AddItem(available product): %v", err)
+	}
+	if _, err := service.AddItem(ctx, participant.SessionID, participant.ParticipantToken, initial.Revision, AddBasketItemInput{ProductID: updateProductID, Quantity: 2, Observation: stringPointer(strings.Repeat("x", 501))}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("AddItem(observation=501 characters) error = %v, want ErrInvalidInput", err)
+	}
+	withMaxObservation, err := service.AddItem(ctx, participant.SessionID, participant.ParticipantToken, initial.Revision, AddBasketItemInput{ProductID: updateProductID, Quantity: 2, Observation: stringPointer(strings.Repeat("x", 500))})
+	if err != nil || withMaxObservation.Revision != initial.Revision+1 {
+		t.Fatalf("AddItem(observation=500 characters) revision=%d error=%v; want accepted", withMaxObservation.Revision, err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE "Product" SET "available" = FALSE WHERE "id" = $1`, updateProductID); err != nil {
+		t.Fatalf("make basket product unavailable: %v", err)
+	}
+	if _, err := service.AddItem(ctx, participant.SessionID, participant.ParticipantToken, withMaxObservation.Revision, AddBasketItemInput{ProductID: updateProductID, Quantity: 3}); !errors.Is(err, ErrUnavailableProduct) {
+		t.Fatalf("AddItem(update to unavailable product) error = %v, want ErrUnavailableProduct", err)
+	}
+	view, err := service.ReadSession(ctx, participant.SessionID, participant.ParticipantToken)
+	if err != nil || view.Revision != withMaxObservation.Revision || len(view.Participants) != 1 || len(view.Participants[0].Items) != 1 || view.Participants[0].Items[0].Quantity != 2 || view.Participants[0].Items[0].Observation == nil || len(*view.Participants[0].Items[0].Observation) != 500 {
+		t.Fatalf("basket after unavailable update = %+v, %v; want original item and revision preserved", view, err)
+	}
+}
+
+func TestBasketQuantityBoundariesOneAndNinetyNineAreAcceptedOnPostgres(t *testing.T) {
+	db := openTablesTestDatabase(t)
+	ctx := context.Background()
+	service := NewService(db)
+	table, err := service.Create(ctx, "Quantity boundaries")
+	if err != nil {
+		t.Fatalf("Create(table): %v", err)
+	}
+	t.Cleanup(func() { cleanupVisitTestData(t, db, table.ID) })
+	participant, err := service.Join(ctx, table.Token, "Alice")
+	if err != nil {
+		t.Fatalf("Join(): %v", err)
+	}
+	categoryID, productID := createTableTestProduct(t, ctx, db, "Boundary product", 1, true)
+	t.Cleanup(func() {
+		cleanupVisitTestData(t, db, table.ID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Product" WHERE "id" = $1`, productID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Category" WHERE "id" = $1`, categoryID)
+	})
+	one, err := service.AddItem(ctx, participant.SessionID, participant.ParticipantToken, participant.Revision, AddBasketItemInput{ProductID: productID, Quantity: 1})
+	if err != nil || one.Item.Quantity != 1 {
+		t.Fatalf("AddItem(quantity=1) = %+v, %v; want accepted", one, err)
+	}
+	ninetyNine, err := service.AddItem(ctx, participant.SessionID, participant.ParticipantToken, one.Revision, AddBasketItemInput{ProductID: productID, Quantity: 99})
+	if err != nil || ninetyNine.Item.Quantity != 99 {
+		t.Fatalf("AddItem(quantity=99) = %+v, %v; want accepted", ninetyNine, err)
+	}
+}
+
+func TestConcurrentBasketMutationsWithSameRevisionHaveSingleWinnerOnPostgres(t *testing.T) {
+	db := openTablesTestDatabase(t)
+	ctx := context.Background()
+	service := NewService(db)
+	table, err := service.Create(ctx, "Concurrent basket")
+	if err != nil {
+		t.Fatalf("Create(table): %v", err)
+	}
+	t.Cleanup(func() { cleanupVisitTestData(t, db, table.ID) })
+	participant, err := service.Join(ctx, table.Token, "Alice")
+	if err != nil {
+		t.Fatalf("Join(): %v", err)
+	}
+	categoryID, productID := createTableTestProduct(t, ctx, db, "Concurrent product", 250, true)
+	t.Cleanup(func() {
+		cleanupVisitTestData(t, db, table.ID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Product" WHERE "id" = $1`, productID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Category" WHERE "id" = $1`, categoryID)
+	})
+
+	start := make(chan struct{})
+	type result struct {
+		mutation BasketMutation
+		err      error
+	}
+	results := make(chan result, 2)
+	for _, quantity := range []int{2, 3} {
+		go func(quantity int) {
+			<-start
+			mutation, err := service.AddItem(ctx, participant.SessionID, participant.ParticipantToken, participant.Revision, AddBasketItemInput{ProductID: productID, Quantity: quantity})
+			results <- result{mutation: mutation, err: err}
+		}(quantity)
+	}
+	close(start)
+	first := <-results
+	second := <-results
+	winners, conflicts := 0, 0
+	for _, result := range []result{first, second} {
+		switch {
+		case result.err == nil:
+			winners++
+		case errors.Is(result.err, ErrRevisionConflict):
+			conflicts++
+		default:
+			t.Fatalf("concurrent AddItem() error = %v, want success or ErrRevisionConflict", result.err)
+		}
+	}
+	if winners != 1 || conflicts != 1 {
+		t.Fatalf("concurrent mutations winners=%d conflicts=%d; want 1 each", winners, conflicts)
+	}
+	view, err := service.ReadSession(ctx, participant.SessionID, participant.ParticipantToken)
+	if err != nil {
+		t.Fatalf("ReadSession(): %v", err)
+	}
+	if view.Revision != participant.Revision+1 || len(view.Participants[0].Items) != 1 {
+		t.Fatalf("session after race = revision %d items %d; want one revision and one item", view.Revision, len(view.Participants[0].Items))
+	}
+}
+
+func TestSessionReadIncludesParticipantBasketsAndOrderSnapshotsOnPostgres(t *testing.T) {
+	db := openTablesTestDatabase(t)
+	ctx := context.Background()
+	service := NewService(db)
+	table, err := service.Create(ctx, "Session details")
+	if err != nil {
+		t.Fatalf("Create(table): %v", err)
+	}
+	t.Cleanup(func() { cleanupVisitTestData(t, db, table.ID) })
+	participant, err := service.Join(ctx, table.Token, "Alice")
+	if err != nil {
+		t.Fatalf("Join(): %v", err)
+	}
+	var categoryID, productID string
+	categoryName := fmt.Sprintf("Session category %d", time.Now().UnixNano())
+	if err := db.QueryRowContext(ctx, `INSERT INTO "Category" ("name") VALUES ($1) RETURNING "id"::text`, categoryName).Scan(&categoryID); err != nil {
+		t.Fatalf("insert category: %v", err)
+	}
+	productName := fmt.Sprintf("Soup %d", time.Now().UnixNano())
+	if err := db.QueryRowContext(ctx, `INSERT INTO "Product" ("categoryId", "name", "priceCents") VALUES ($1, $2, 325) RETURNING "id"::text`, categoryID, productName).Scan(&productID); err != nil {
+		t.Fatalf("insert product: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanupVisitTestData(t, db, table.ID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Product" WHERE "id" = $1`, productID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Category" WHERE "id" = $1`, categoryID)
+	})
+	if _, err := db.ExecContext(ctx, `INSERT INTO "TableOrderItem" ("participantId", "productId", "quantity", "observation") VALUES ($1, $2, 2, 'extra quente')`, participant.ParticipantID, productID); err != nil {
+		t.Fatalf("insert participant basket item: %v", err)
+	}
+	var orderID string
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO "Order" ("tableId", "accountId", "sessionId", "participantId", "customerName", "status", "subtotalCents", "totalCents", "trackingTokenHash")
+		SELECT $1, a."id", $2, $3, 'Alice', 'PENDING_WAITRESS', 300, 300, $4
+		FROM "TableAccount" a WHERE a."tableId" = $1 AND a."status" = 'OPEN'
+		RETURNING "id"::text`, table.ID, participant.SessionID, participant.ParticipantID, tokens.Hash("tracking-"+table.ID)).Scan(&orderID); err != nil {
+		t.Fatalf("insert session order: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO "OrderItem" ("orderId", "productName", "unitPriceCents", "quantity", "lineTotalCents", "participantId", "participantName", "observation") VALUES ($1, 'Soup snapshot', 150, 2, 300, $2, 'Alice', 'sem sal')`, orderID, participant.ParticipantID); err != nil {
+		t.Fatalf("insert order snapshot: %v", err)
+	}
+
+	view, err := service.ReadSession(ctx, participant.SessionID, participant.ParticipantToken)
+	if err != nil {
+		t.Fatalf("ReadSession(): %v", err)
+	}
+	if view.BasketTotalCents != 650 || len(view.Participants) != 1 || len(view.Participants[0].Items) != 1 {
+		t.Fatalf("basket view = %+v; want one item totaling 650 cents", view)
+	}
+	basketItem := view.Participants[0].Items[0]
+	if basketItem.ProductID != productID || basketItem.ProductName != productName || basketItem.Quantity != 2 || basketItem.LineTotalCents != 650 || basketItem.Observation == nil || *basketItem.Observation != "extra quente" {
+		t.Errorf("basket item = %+v; want current product and observation", basketItem)
+	}
+	if len(view.Orders) != 1 || view.Orders[0].ID != orderID || view.Orders[0].Status != "PENDING_WAITRESS" || view.Orders[0].TotalCents != 300 || len(view.Orders[0].Items) != 1 {
+		t.Fatalf("session orders = %+v; want one pending order with one snapshot", view.Orders)
+	}
+	orderItem := view.Orders[0].Items[0]
+	if orderItem.ProductName != "Soup snapshot" || orderItem.UnitPriceCents != 150 || orderItem.LineTotalCents != 300 || orderItem.ParticipantName == nil || *orderItem.ParticipantName != "Alice" {
+		t.Errorf("order item = %+v; want immutable item snapshot", orderItem)
+	}
+}
+
+func TestSendBasketCreatesIndividualOrderSnapshotsAndPreservesOtherBasketOnPostgres(t *testing.T) {
+	db := openTablesTestDatabase(t)
+	ctx := context.Background()
+	service := NewService(db)
+	table, err := service.Create(ctx, "Order visit")
+	if err != nil {
+		t.Fatalf("Create(table): %v", err)
+	}
+	t.Cleanup(func() { cleanupVisitTestData(t, db, table.ID) })
+	alice, err := service.Join(ctx, table.Token, "Alice")
+	if err != nil {
+		t.Fatalf("Join(Alice): %v", err)
+	}
+	bob, err := service.Join(ctx, table.Token, "Bob")
+	if err != nil {
+		t.Fatalf("Join(Bob): %v", err)
+	}
+	categoryA, productA := createTableTestProduct(t, ctx, db, "Soup", 325, true)
+	categoryB, productB := createTableTestProduct(t, ctx, db, "Tea", 150, true)
+	t.Cleanup(func() {
+		cleanupVisitTestData(t, db, table.ID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Product" WHERE "id" IN ($1, $2)`, productA, productB)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Category" WHERE "id" IN ($1, $2)`, categoryA, categoryB)
+	})
+	first, err := service.AddItem(ctx, alice.SessionID, alice.ParticipantToken, bob.Revision, AddBasketItemInput{ProductID: productA, Quantity: 2, Observation: stringPointer("sem cebola")})
+	if err != nil {
+		t.Fatalf("AddItem(Alice soup): %v", err)
+	}
+	second, err := service.AddItem(ctx, alice.SessionID, alice.ParticipantToken, first.Revision, AddBasketItemInput{ProductID: productB, Quantity: 1})
+	if err != nil {
+		t.Fatalf("AddItem(Alice tea): %v", err)
+	}
+	third, err := service.AddItem(ctx, bob.SessionID, bob.ParticipantToken, second.Revision, AddBasketItemInput{ProductID: productA, Quantity: 1})
+	if err != nil {
+		t.Fatalf("AddItem(Bob soup): %v", err)
+	}
+
+	sent, err := service.SendOrder(ctx, alice.SessionID, alice.ParticipantToken, third.Revision)
+	if err != nil {
+		t.Fatalf("SendOrder(): %v", err)
+	}
+	if sent.Revision != third.Revision+1 || sent.TrackingToken == "" || sent.Status != orderdomain.StatusPendingWaitress || sent.CustomerName != "Alice" || len(sent.Items) != 2 || sent.SubtotalCents != 800 {
+		t.Fatalf("SendOrder() = %+v; want Alice's 2-item pending order, 800 cents and next revision", sent)
+	}
+	soupSnapshot := orderItemByProductID(t, sent.Items, productA)
+	if soupSnapshot.ProductName != "Soup" || soupSnapshot.UnitPriceCents != 325 || soupSnapshot.Quantity != 2 || soupSnapshot.LineTotalCents != 650 {
+		t.Errorf("soup order snapshot = %+v", soupSnapshot)
+	}
+	if soupSnapshot.ParticipantName == nil || *soupSnapshot.ParticipantName != "Alice" || soupSnapshot.Observation == nil || *soupSnapshot.Observation != "sem cebola" {
+		t.Errorf("participant/observation snapshot = %+v; want Alice and sem cebola", soupSnapshot)
+	}
+	var storedHash []byte
+	if err := db.QueryRowContext(ctx, `SELECT "trackingTokenHash" FROM "Order" WHERE "id" = $1`, sent.ID).Scan(&storedHash); err != nil || !tokens.Matches(storedHash, sent.TrackingToken) {
+		t.Fatalf("tracking token was not persisted as a hash: hashLen=%d err=%v", len(storedHash), err)
+	}
+	var aliceBasketCount, bobBasketCount, linkedOrderCount int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM "TableOrderItem" WHERE "participantId" = $1`, alice.ParticipantID).Scan(&aliceBasketCount); err != nil {
+		t.Fatalf("count Alice basket: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM "TableOrderItem" WHERE "participantId" = $1`, bob.ParticipantID).Scan(&bobBasketCount); err != nil {
+		t.Fatalf("count Bob basket: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM "Order" WHERE "id" = $1 AND "tableId" = $2 AND "sessionId" = $3 AND "participantId" = $4`, sent.ID, table.ID, alice.SessionID, alice.ParticipantID).Scan(&linkedOrderCount); err != nil {
+		t.Fatalf("check linked order: %v", err)
+	}
+	if aliceBasketCount != 0 || bobBasketCount != 1 || linkedOrderCount != 1 {
+		t.Fatalf("after send Alice basket=%d Bob basket=%d linked orders=%d; want 0, 1, 1", aliceBasketCount, bobBasketCount, linkedOrderCount)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE "Product" SET "name" = 'Changed soup', "priceCents" = 999 WHERE "id" = $1`, productA); err != nil {
+		t.Fatalf("update catalog after order: %v", err)
+	}
+	tracked, err := orderdomain.NewService(db).Track(ctx, sent.ID, sent.TrackingToken)
+	if err != nil {
+		t.Fatalf("Track(sent table order): %v", err)
+	}
+	trackedSoup := orderItemByProductID(t, tracked.Items, productA)
+	if trackedSoup.ProductName != "Soup" || trackedSoup.UnitPriceCents != 325 || trackedSoup.LineTotalCents != 650 || trackedSoup.ParticipantName == nil || *trackedSoup.ParticipantName != "Alice" || trackedSoup.Observation == nil || *trackedSoup.Observation != "sem cebola" {
+		t.Fatalf("Track(sent table order) soup snapshot = %+v; want immutable snapshot", trackedSoup)
+	}
+	if _, err := orderdomain.NewService(db).CancelByParticipant(ctx, sent.ID, alice.ParticipantToken); err != nil {
+		t.Fatalf("creator cancellation of pending table order: %v", err)
+	}
+}
+
+func TestSendBasketRollsBackOrderAndKeepsBasketWhenSnapshotInsertFailsOnPostgres(t *testing.T) {
+	db := openTablesTestDatabase(t)
+	ctx := context.Background()
+	service := NewService(db)
+	table, err := service.Create(ctx, "Rollback visit")
+	if err != nil {
+		t.Fatalf("Create(table): %v", err)
+	}
+	t.Cleanup(func() { cleanupVisitTestData(t, db, table.ID) })
+	participant, err := service.Join(ctx, table.Token, "Alice")
+	if err != nil {
+		t.Fatalf("Join(): %v", err)
+	}
+	categoryA, productA := createTableTestProduct(t, ctx, db, "Rollback product A", 200, true)
+	categoryB, productB := createTableTestProduct(t, ctx, db, "Rollback product B", 300, true)
+	t.Cleanup(func() {
+		cleanupVisitTestData(t, db, table.ID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Product" WHERE "id" IN ($1, $2)`, productA, productB)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Category" WHERE "id" IN ($1, $2)`, categoryA, categoryB)
+	})
+	first, err := service.AddItem(ctx, participant.SessionID, participant.ParticipantToken, participant.Revision, AddBasketItemInput{ProductID: productA, Quantity: 1})
+	if err != nil {
+		t.Fatalf("AddItem(first product): %v", err)
+	}
+	second, err := service.AddItem(ctx, participant.SessionID, participant.ParticipantToken, first.Revision, AddBasketItemInput{ProductID: productB, Quantity: 1})
+	if err != nil {
+		t.Fatalf("AddItem(second product): %v", err)
+	}
+	indexName := fmt.Sprintf("test_fail_order_item_%d", time.Now().UnixNano())
+	indexQuery := fmt.Sprintf(`CREATE UNIQUE INDEX %s ON "OrderItem" ("orderId") WHERE "participantId" = '%s'::uuid`, indexName, participant.ParticipantID)
+	if _, err := db.ExecContext(ctx, indexQuery); err != nil {
+		t.Fatalf("create rollback test constraint: %v", err)
+	}
+	t.Cleanup(func() { _, _ = db.ExecContext(ctx, `DROP INDEX IF EXISTS `+indexName) })
+
+	if _, err := service.SendOrder(ctx, participant.SessionID, participant.ParticipantToken, second.Revision); err == nil {
+		t.Fatal("SendOrder() error = nil, want failure during second snapshot insert")
+	}
+	var orderCount, basketCount, revision int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM "Order" WHERE "sessionId" = $1 AND "participantId" = $2`, participant.SessionID, participant.ParticipantID).Scan(&orderCount); err != nil {
+		t.Fatalf("count orders after rollback: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM "TableOrderItem" WHERE "participantId" = $1`, participant.ParticipantID).Scan(&basketCount); err != nil {
+		t.Fatalf("count basket after rollback: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT "revision" FROM "TableOrderSession" WHERE "id" = $1`, participant.SessionID).Scan(&revision); err != nil {
+		t.Fatalf("read revision after rollback: %v", err)
+	}
+	if orderCount != 0 || basketCount != 2 || revision != second.Revision {
+		t.Fatalf("after failed send orders=%d basketItems=%d revision=%d; want 0, 2, %d", orderCount, basketCount, revision, second.Revision)
+	}
+}
+
+func TestSendBasketRejectsEmptyOrUnavailableBasketWithoutClearingItOnPostgres(t *testing.T) {
+	db := openTablesTestDatabase(t)
+	ctx := context.Background()
+	service := NewService(db)
+	table, err := service.Create(ctx, "Unavailable visit")
+	if err != nil {
+		t.Fatalf("Create(table): %v", err)
+	}
+	t.Cleanup(func() { cleanupVisitTestData(t, db, table.ID) })
+	participant, err := service.Join(ctx, table.Token, "Alice")
+	if err != nil {
+		t.Fatalf("Join(): %v", err)
+	}
+	if _, err := service.SendOrder(ctx, participant.SessionID, participant.ParticipantToken, participant.Revision); !errors.Is(err, ErrEmptyBasket) {
+		t.Fatalf("SendOrder(empty basket) error = %v, want ErrEmptyBasket", err)
+	}
+	categoryID, productID := createTableTestProduct(t, ctx, db, "Paused product", 200, true)
+	t.Cleanup(func() {
+		cleanupVisitTestData(t, db, table.ID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Product" WHERE "id" = $1`, productID)
+		_, _ = db.ExecContext(ctx, `DELETE FROM "Category" WHERE "id" = $1`, categoryID)
+	})
+	mutation, err := service.AddItem(ctx, participant.SessionID, participant.ParticipantToken, participant.Revision, AddBasketItemInput{ProductID: productID, Quantity: 2})
+	if err != nil {
+		t.Fatalf("AddItem(): %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE "TableAccount" SET "status" = 'CLOSE_REQUESTED', "closeRequestedAt" = now() WHERE "tableId" = $1 AND "status" = 'OPEN'`, table.ID); err != nil {
+		t.Fatalf("request account close: %v", err)
+	}
+	if _, err := service.SendOrder(ctx, participant.SessionID, participant.ParticipantToken, mutation.Revision); !errors.Is(err, ErrVisitNotOpen) {
+		t.Fatalf("SendOrder(close-requested account) error = %v, want ErrVisitNotOpen", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE "TableAccount" SET "status" = 'OPEN', "closeRequestedAt" = NULL WHERE "tableId" = $1 AND "status" = 'CLOSE_REQUESTED'`, table.ID); err != nil {
+		t.Fatalf("reopen account fixture: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE "Product" SET "available" = FALSE WHERE "id" = $1`, productID); err != nil {
+		t.Fatalf("pause product: %v", err)
+	}
+	if _, err := service.SendOrder(ctx, participant.SessionID, participant.ParticipantToken, mutation.Revision); err == nil {
+		t.Fatal("SendOrder(unavailable product) error = nil, want rejection")
+	}
+	var basketCount, orderCount, revision int
+	_ = db.QueryRowContext(ctx, `SELECT count(*) FROM "TableOrderItem" WHERE "participantId" = $1`, participant.ParticipantID).Scan(&basketCount)
+	_ = db.QueryRowContext(ctx, `SELECT count(*) FROM "Order" WHERE "participantId" = $1`, participant.ParticipantID).Scan(&orderCount)
+	_ = db.QueryRowContext(ctx, `SELECT "revision" FROM "TableOrderSession" WHERE "id" = $1`, participant.SessionID).Scan(&revision)
+	if basketCount != 1 || orderCount != 0 || revision != mutation.Revision {
+		t.Fatalf("after rejected send basket=%d orders=%d revision=%d; want 1, 0, %d", basketCount, orderCount, revision, mutation.Revision)
+	}
+}
+
+func cleanupVisitTestData(t *testing.T, db *sql.DB, tableID string) {
+	t.Helper()
+	ctx := context.Background()
+	_, _ = db.ExecContext(ctx, `DELETE FROM "OrderItem" WHERE "orderId" IN (SELECT "id" FROM "Order" WHERE "tableId" = $1)`, tableID)
+	_, _ = db.ExecContext(ctx, `DELETE FROM "Order" WHERE "tableId" = $1`, tableID)
+	_, _ = db.ExecContext(ctx, `DELETE FROM "TableOrderItem" WHERE "participantId" IN (SELECT p."id" FROM "TableOrderParticipant" p JOIN "TableOrderSession" s ON s."id" = p."sessionId" WHERE s."tableId" = $1)`, tableID)
+	_, _ = db.ExecContext(ctx, `DELETE FROM "TableOrderParticipant" p USING "TableOrderSession" s WHERE p."sessionId" = s."id" AND s."tableId" = $1`, tableID)
+	_, _ = db.ExecContext(ctx, `DELETE FROM "TableOrderSession" WHERE "tableId" = $1`, tableID)
+	_, _ = db.ExecContext(ctx, `DELETE FROM "TableAccount" WHERE "tableId" = $1`, tableID)
+	_, err := db.ExecContext(ctx, `DELETE FROM "DiningTable" WHERE "id" = $1`, tableID)
+	if err != nil {
+		t.Errorf("cleanup table visit data: %v", err)
+	}
+}
+
+func createTableTestProduct(t *testing.T, ctx context.Context, db *sql.DB, name string, price int, available bool) (string, string) {
+	t.Helper()
+	categoryName := fmt.Sprintf("Table category %d", time.Now().UnixNano())
+	var categoryID, productID string
+	if err := db.QueryRowContext(ctx, `INSERT INTO "Category" ("name") VALUES ($1) RETURNING "id"::text`, categoryName).Scan(&categoryID); err != nil {
+		t.Fatalf("insert table test category: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `INSERT INTO "Product" ("categoryId", "name", "priceCents", "available") VALUES ($1, $2, $3, $4) RETURNING "id"::text`, categoryID, name, price, available).Scan(&productID); err != nil {
+		t.Fatalf("insert table test product: %v", err)
+	}
+	return categoryID, productID
+}
+
+func stringPointer(value string) *string { return &value }
+
+func orderItemByProductID(t *testing.T, items []orderdomain.OrderItem, productID string) orderdomain.OrderItem {
+	t.Helper()
+	for _, item := range items {
+		if item.ProductID == productID {
+			return item
+		}
+	}
+	t.Fatalf("order items do not include product %s", productID)
+	return orderdomain.OrderItem{}
 }
 
 func openTablesTestDatabase(t *testing.T) *sql.DB {
