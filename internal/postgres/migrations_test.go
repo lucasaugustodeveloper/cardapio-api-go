@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"io/fs"
 	"net/url"
 	"os"
@@ -35,6 +36,48 @@ func TestLoadMigrationsSortsByVersionAndRejectsDuplicates(t *testing.T) {
 	}
 }
 
+func TestEmbeddedInitialMigrationDefinesDomainSchema(t *testing.T) {
+	loaded, err := loadMigrations(migrations.Files)
+	if err != nil {
+		t.Fatalf("load embedded migrations: %v", err)
+	}
+	if len(loaded) == 0 {
+		t.Fatal("embedded migrations are empty")
+	}
+
+	joined := strings.Join(func() []string {
+		contents := make([]string, len(loaded))
+		for i, item := range loaded {
+			contents[i] = item.sql
+		}
+		return contents
+	}(), "\n")
+	required := []string{
+		`CREATE TABLE "User"`,
+		`CREATE TABLE "RefreshTokenFamily"`,
+		`CREATE TABLE "RefreshToken"`,
+		`CREATE TABLE "Category"`,
+		`CREATE TABLE "Product"`,
+		`CREATE TABLE "DiningTable"`,
+		`CREATE TABLE "TableAccount"`,
+		`CREATE TABLE "TableOrderSession"`,
+		`CREATE TABLE "TableOrderParticipant"`,
+		`CREATE TABLE "TableOrderItem"`,
+		`CREATE TABLE "Order"`,
+		`CREATE TABLE "OrderItem"`,
+		`users_email_unique`,
+		`users_role_check`,
+		`table_accounts_one_active_per_table`,
+		`table_order_sessions_one_active_per_table`,
+		`table_order_items_participant_product_unique`,
+	}
+	for _, fragment := range required {
+		if !strings.Contains(joined, fragment) {
+			t.Errorf("embedded migrations do not contain %q", fragment)
+		}
+	}
+}
+
 func TestApplyMigrationsOnDedicatedPostgresDatabase(t *testing.T) {
 	databaseURL := os.Getenv("TEST_DATABASE_URL")
 	if databaseURL == "" {
@@ -60,6 +103,90 @@ func TestApplyMigrationsOnDedicatedPostgresDatabase(t *testing.T) {
 	}
 	if !tableExists {
 		t.Fatal("migration history table was not created")
+	}
+	assertInitialSchema(t, ctx, db)
+	assertScopedConnectionLifecycle(t, ctx, db)
+}
+
+func assertScopedConnectionLifecycle(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
+	baseline := db.Stats().InUse
+	scope, err := NewScope(ctx, db)
+	if err != nil {
+		t.Fatalf("NewScope() error = %v", err)
+	}
+	if got := db.Stats().InUse; got != baseline {
+		t.Fatalf("scope acquired connection eagerly: in-use=%d baseline=%d", got, baseline)
+	}
+	var echoed int
+	if err := scope.QueryRowContext(ctx, `SELECT $1::integer`, 42).Scan(&echoed); err != nil {
+		t.Fatalf("parameterized scoped query: %v", err)
+	}
+	if echoed != 42 {
+		t.Fatalf("scoped query returned %d; want 42", echoed)
+	}
+	if got := db.Stats().InUse; got != baseline+1 {
+		t.Fatalf("in-use connections after query = %d; want %d", got, baseline+1)
+	}
+	if err := scope.Close(); err != nil {
+		t.Fatalf("close persistence scope: %v", err)
+	}
+	if got := db.Stats().InUse; got != baseline {
+		t.Fatalf("in-use connections after release = %d; want %d", got, baseline)
+	}
+}
+
+func assertInitialSchema(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
+
+	entities := []string{
+		"User", "RefreshTokenFamily", "RefreshToken", "Category", "Product",
+		"DiningTable", "TableAccount", "TableOrderSession", "TableOrderParticipant",
+		"TableOrderItem", "Order", "OrderItem",
+	}
+	for _, entity := range entities {
+		var exists bool
+		query := `SELECT to_regclass('public."` + entity + `"') IS NOT NULL`
+		if err := db.QueryRowContext(ctx, query).Scan(&exists); err != nil {
+			t.Fatalf("check %s table: %v", entity, err)
+		}
+		if !exists {
+			t.Errorf("migration did not create %s table", entity)
+		}
+	}
+
+	constraints := []struct {
+		table string
+		name  string
+	}{
+		{"User", "users_email_unique"},
+		{"User", "users_role_check"},
+		{"Product", "products_category_id_fkey"},
+		{"TableOrderItem", "table_order_items_participant_product_unique"},
+	}
+	for _, constraint := range constraints {
+		var exists bool
+		if err := db.QueryRowContext(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM pg_constraint
+				WHERE conrelid = to_regclass($1) AND conname = $2
+			)`, `public."`+constraint.table+`"`, constraint.name).Scan(&exists); err != nil {
+			t.Fatalf("check constraint %s: %v", constraint.name, err)
+		}
+		if !exists {
+			t.Errorf("migration did not create constraint %s on %s", constraint.name, constraint.table)
+		}
+	}
+
+	indexes := []string{"table_accounts_one_active_per_table", "table_order_sessions_one_active_per_table"}
+	for _, index := range indexes {
+		var exists bool
+		if err := db.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, `public."`+index+`"`).Scan(&exists); err != nil {
+			t.Fatalf("check index %s: %v", index, err)
+		}
+		if !exists {
+			t.Errorf("migration did not create partial unique index %s", index)
+		}
 	}
 }
 

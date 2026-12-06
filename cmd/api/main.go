@@ -45,7 +45,7 @@ func main() {
 	defer stop()
 	server := &http.Server{
 		Addr:    fmt.Sprintf("0.0.0.0:%d", cfg.Port),
-		Handler: httpapi.NewRouterWithConfig(cfg.CORSOrigins, cfg.Environment),
+		Handler: postgres.ScopeMiddleware(db)(httpapi.NewRouterWithConfig(cfg.CORSOrigins, cfg.Environment)),
 	}
 	if err := serverruntime.RunHTTPServer(ctx, server, db); err != nil {
 		log.Fatal(err)

@@ -13,7 +13,7 @@ Estado inicial em 5 de dezembro de 2026. A documentação de planejamento está 
 ## F1 — Fronteira HTTP e configuração
 
 - [x] F1.1 Conectar inicialização à configuração, validar conexão PostgreSQL e garantir encerramento do pool.
-- [ ] F1.2 Aplicar migrations em banco limpo e preparar integração com PostgreSQL real.
+- [x] F1.2 Fechar a fundação de persistência e domínio: escopo PostgreSQL lazy por requisição, migration inicial, conversões e limites monetários, tokens opacos com hash e relógio substituível. Aplicar e inspecionar o schema no banco dedicado `cardapio_test`.
 - [x] F1.3 Implementar raiz, erros HTTP, CORS, limite global, Swagger e geração de OpenAPI. Verificar as rotas e os middlewares por HTTP.
 - [ ] F1.4 Obter contrato de referência para comparação e esclarecer detalhes não definidos em texto, incluindo transporte da revisão e respostas por rota.
 

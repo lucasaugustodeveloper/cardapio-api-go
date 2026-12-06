@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/money"
 )
 
 // APIError is a safe, caller-visible error response.
@@ -41,10 +43,17 @@ func endpoint(next endpointFunc) http.Handler {
 func writeAPIError(w http.ResponseWriter, err error) {
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
-		apiErr = &APIError{
-			StatusCode: http.StatusInternalServerError,
-			Message:    "Internal server error",
-			ErrorName:  "Internal Server Error",
+		switch {
+		case errors.Is(err, money.ErrInvalidPrice):
+			apiErr = &APIError{StatusCode: http.StatusBadRequest, Message: "Invalid price", ErrorName: "Bad Request"}
+		case errors.Is(err, money.ErrOutOfRange), errors.Is(err, money.ErrUnsafeJSONNumber):
+			apiErr = &APIError{StatusCode: http.StatusUnprocessableEntity, Message: "Monetary amount is outside the supported range", ErrorName: "Unprocessable Entity"}
+		default:
+			apiErr = &APIError{
+				StatusCode: http.StatusInternalServerError,
+				Message:    "Internal server error",
+				ErrorName:  "Internal Server Error",
+			}
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")

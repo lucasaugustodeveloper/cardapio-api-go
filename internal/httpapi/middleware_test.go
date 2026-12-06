@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/money"
 )
 
 func TestEndpointWritesDocumentedErrorEnvelope(t *testing.T) {
@@ -48,6 +50,34 @@ func TestEndpointMapsDocumentedHTTPErrorStatuses(t *testing.T) {
 			}
 			if !strings.Contains(response.Body.String(), `"statusCode":`) || !strings.Contains(response.Body.String(), `"message":"safe message"`) || !strings.Contains(response.Body.String(), `"error":"Safe Error"`) {
 				t.Fatalf("body = %q, want standard error envelope", response.Body.String())
+			}
+		})
+	}
+}
+
+func TestEndpointMapsMoneyErrorsToValidationAndRangeResponses(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"invalid price", money.ErrInvalidPrice, http.StatusBadRequest},
+		{"order overflow", money.ErrOutOfRange, http.StatusUnprocessableEntity},
+		{"unsafe account total", money.ErrUnsafeJSONNumber, http.StatusUnprocessableEntity},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			handler := endpoint(func(http.ResponseWriter, *http.Request) error { return test.err })
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/products", nil))
+			if response.Code != test.want {
+				t.Fatalf("status = %d, want %d; body=%s", response.Code, test.want, response.Body.String())
+			}
+			var body map[string]any
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+				t.Fatalf("response is not JSON: %v", err)
+			}
+			if body["statusCode"] != float64(test.want) || body["message"] == "" || body["error"] == "" {
+				t.Fatalf("response envelope = %#v; want documented status/message/error", body)
 			}
 		})
 	}

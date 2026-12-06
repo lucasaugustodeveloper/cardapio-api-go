@@ -48,30 +48,30 @@ Cada caixa representa um resultado independente. Uma tarefa só deve ser marcada
 
 ## Fase 2 — Persistência e domínio
 
-- [ ] Implementar acesso PostgreSQL com `database/sql` e driver pgx. **Aceite:** consultas parametrizadas propagam `context.Context`; dependências estão fixadas e a estratégia segue `docs/ARCHITECTURE.md`.
-- [ ] Criar conexão/escopo de persistência por requisição. **Aceite:** contexto scoped é liberado com o escopo; conexão abre sob demanda.
-- [ ] Definir mecanismo de migrations. **Aceite:** migrations versionadas aplicadas em banco vazio dedicado.
-- [ ] Criar entidade `User` com UUID, nome, email, hash de senha e perfil. **Aceite:** email tem constraint única e perfil limitado a OWNER/MANAGER/WAITER/KITCHEN.
-- [ ] Criar entidades `RefreshToken` e `RefreshTokenFamily`. **Aceite:** suportam expiração, rotação, uso, revogação e limite absoluto.
-- [ ] Criar entidade `Category`. **Aceite:** UUID e relação para produtos.
-- [ ] Criar entidade `Product`. **Aceite:** UUID, categoria obrigatória, disponibilidade, `deletedAt` e preço inteiro em centavos.
-- [ ] Criar entidade `DiningTable`. **Aceite:** rótulo, estado ativo, hash QR único e exclusão lógica.
-- [ ] Criar entidade `TableAccount`. **Aceite:** estados OPEN/CLOSE_REQUESTED/CLOSED, total final e usuário de fechamento.
-- [ ] Criar entidade `TableOrderSession`. **Aceite:** vínculo a mesa/conta, estado ativo e revisão inteira.
-- [ ] Criar entidade `TableOrderParticipant`. **Aceite:** nome, observação, hash de token e estado ativo.
-- [ ] Criar entidade `TableOrderItem`. **Aceite:** produto/quantidade/observação e constraint única participante + produto.
-- [ ] Criar entidade `Order`. **Aceite:** relações opcionais à mesa/sessão/participante, estado, totais, tracking hash, responsável e timestamps.
-- [ ] Criar entidade `OrderItem`. **Aceite:** snapshots de nome, preço, total da linha, participante e observação.
-- [ ] Criar constraint de no máximo uma conta ativa por mesa. **Aceite:** índice único filtrado inclui OPEN/CLOSE_REQUESTED.
-- [ ] Criar constraint de no máximo uma sessão ativa por mesa. **Aceite:** duplicidade é impedida por índice único filtrado.
-- [ ] Criar índices para consultas por email, status, mesa, conta, sessão e tokens hash. **Aceite:** migration inclui índices explícitos e nomes previsíveis.
-- [ ] Implementar conversão entre preço decimal de entrada/saída e centavos. **Aceite:** até duas casas, positivo, sem arredondamento silencioso.
-- [ ] Implementar limites aritméticos de produto/pedido. **Aceite:** máximo 2.147.483.647 centavos é respeitado e overflow retorna 422.
-- [ ] Implementar representação segura para total de conta. **Aceite:** persiste em inteiro largo e rejeita conversão para número JSON que possa perder centavos.
-- [ ] Implementar gerador de token opaco criptograficamente aleatório. **Aceite:** tokens não são derivados de IDs nem previsíveis.
-- [ ] Implementar hashing SHA-256 de tokens para persistência e comparação. **Aceite:** comparação em tempo constante; texto puro não é persistido nem logado.
-- [ ] Implementar abstração de relógio. **Aceite:** serviços aceitam clock substituível para avaliação determinística.
-- [ ] Criar migration inicial com modelo e constraints aprovados. **Aceite:** aplicada em `CardapioTests` vazio e inspecionada sem tocar o banco principal.
+- [x] Implementar acesso PostgreSQL com `database/sql` e driver pgx. **Aceite:** consultas parametrizadas propagam `context.Context`; dependências estão fixadas e a estratégia segue `docs/ARCHITECTURE.md`.
+- [x] Criar conexão/escopo de persistência por requisição. **Aceite:** contexto scoped é liberado com o escopo; conexão abre sob demanda.
+- [x] Definir mecanismo de migrations. **Aceite:** migrations versionadas aplicadas em banco vazio dedicado.
+- [x] Criar entidade `User` com UUID, nome, email, hash de senha e perfil. **Aceite:** email tem constraint única e perfil limitado a OWNER/MANAGER/WAITER/KITCHEN.
+- [x] Criar entidades `RefreshToken` e `RefreshTokenFamily`. **Aceite:** suportam expiração, rotação, uso, revogação e limite absoluto.
+- [x] Criar entidade `Category`. **Aceite:** UUID e relação para produtos.
+- [x] Criar entidade `Product`. **Aceite:** UUID, categoria obrigatória, disponibilidade, `deletedAt` e preço inteiro em centavos.
+- [x] Criar entidade `DiningTable`. **Aceite:** rótulo, estado ativo, hash QR único e exclusão lógica.
+- [x] Criar entidade `TableAccount`. **Aceite:** estados OPEN/CLOSE_REQUESTED/CLOSED, total final e usuário de fechamento.
+- [x] Criar entidade `TableOrderSession`. **Aceite:** vínculo a mesa/conta, estado ativo e revisão inteira.
+- [x] Criar entidade `TableOrderParticipant`. **Aceite:** nome, observação, hash de token e estado ativo.
+- [x] Criar entidade `TableOrderItem`. **Aceite:** produto/quantidade/observação e constraint única participante + produto.
+- [x] Criar entidade `Order`. **Aceite:** relações opcionais à mesa/sessão/participante, estado, totais, tracking hash, responsável e timestamps.
+- [x] Criar entidade `OrderItem`. **Aceite:** snapshots de nome, preço, total da linha, participante e observação.
+- [x] Criar constraint de no máximo uma conta ativa por mesa. **Aceite:** índice único filtrado inclui OPEN/CLOSE_REQUESTED.
+- [x] Criar constraint de no máximo uma sessão ativa por mesa. **Aceite:** duplicidade é impedida por índice único filtrado.
+- [x] Criar índices para consultas por email, status, mesa, conta, sessão e tokens hash. **Aceite:** migration inclui índices explícitos e nomes previsíveis.
+- [x] Implementar conversão entre preço decimal de entrada/saída e centavos. **Aceite:** até duas casas, positivo, sem arredondamento silencioso.
+- [x] Implementar limites aritméticos de produto/pedido. **Aceite:** máximo 2.147.483.647 centavos é respeitado e overflow retorna 422.
+- [x] Implementar representação segura para total de conta. **Aceite:** persiste em inteiro largo e rejeita conversão para número JSON que possa perder centavos.
+- [x] Implementar gerador de token opaco criptograficamente aleatório. **Aceite:** tokens não são derivados de IDs nem previsíveis.
+- [x] Implementar hashing SHA-256 de tokens para persistência e comparação. **Aceite:** comparação em tempo constante; texto puro não é persistido nem logado.
+- [x] Implementar abstração de relógio. **Aceite:** serviços aceitam clock substituível para avaliação determinística.
+- [x] Criar migration inicial com modelo e constraints aprovados. **Aceite:** aplicada em banco dedicado vazio e inspecionada sem tocar o banco principal.
 
 ## Fase 3 — Autenticação e equipe
 
