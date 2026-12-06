@@ -178,7 +178,7 @@ func assertInitialSchema(t *testing.T, ctx context.Context, db *sql.DB) {
 		}
 	}
 
-	indexes := []string{"table_accounts_one_active_per_table", "table_order_sessions_one_active_per_table"}
+	indexes := []string{"table_accounts_one_active_per_table", "table_order_sessions_one_active_per_table", "users_email_lower_unique"}
 	for _, index := range indexes {
 		var exists bool
 		if err := db.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, `public."`+index+`"`).Scan(&exists); err != nil {

@@ -32,6 +32,10 @@ Com o Air instalado (`go install github.com/air-verse/air@latest`), rode `air` n
 
 No startup, a API valida a conexão PostgreSQL e aplica as migrations SQL embutidas no binário antes de atender requisições. Em desenvolvimento, a documentação inicial fica em `/docs` e `/docs-json`. `CORS_ORIGINS` é uma lista separada por vírgulas; em produção, informe explicitamente origens HTTPS. `AUTH_COOKIE_SAME_SITE` aceita `strict`, `lax` ou `none` (este último somente em produção com origens HTTPS).
 
+### Provisionar o OWNER local
+
+Defina `OWNER_NAME`, `OWNER_EMAIL` e `OWNER_PASSWORD` no ambiente e execute `go run ./cmd/provision-owner`. O comando aplica as migrations e cria o OWNER apenas se o email ainda não existir; execuções repetidas não alteram a conta existente. Ele recusa execução com `NODE_ENV=production`. Não use senhas demonstrativas em ambientes compartilhados.
+
 ## Verificações
 
 ```sh

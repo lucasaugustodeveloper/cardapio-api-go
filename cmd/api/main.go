@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/joho/godotenv"
+	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/auth"
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/config"
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/httpapi"
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/postgres"
@@ -45,7 +46,7 @@ func main() {
 	defer stop()
 	server := &http.Server{
 		Addr:    fmt.Sprintf("0.0.0.0:%d", cfg.Port),
-		Handler: postgres.ScopeMiddleware(db)(httpapi.NewRouterWithConfig(cfg.CORSOrigins, cfg.Environment)),
+		Handler: postgres.ScopeMiddleware(db)(httpapi.NewRouterWithAuth(cfg.CORSOrigins, cfg.Environment, cfg.AuthCookieSameSite, auth.NewService(db, []byte(cfg.JWTSecret), nil))),
 	}
 	if err := serverruntime.RunHTTPServer(ctx, server, db); err != nil {
 		log.Fatal(err)

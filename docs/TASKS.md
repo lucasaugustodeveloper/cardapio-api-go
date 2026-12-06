@@ -1,6 +1,6 @@
 # Plano de implementação
 
-Estado inicial em 5 de dezembro de 2026. A documentação de planejamento está concluída. As tarefas de implementação estão pendentes. Marcar uma tarefa após verificar o resultado descrito e vincular a evidência da entrega. Os critérios de saída de cada fase estão no [roadmap](../ROADMAP.md).
+Estado em 6 de dezembro de 2026. A documentação de planejamento, F0, as entregas F1.1–F1.3 e identidade (F2) estão concluídas. Marcar uma tarefa após verificar o resultado descrito e vincular a evidência da entrega. Os critérios de saída de cada fase estão no [roadmap](../ROADMAP.md).
 
 ## F0 — Base de desenvolvimento
 
@@ -19,9 +19,9 @@ Estado inicial em 5 de dezembro de 2026. A documentação de planejamento está 
 
 ## F2 — Identidade
 
-- [ ] F2.1 Migrar usuários, tokens e famílias. Provisionar OWNER local e verificar unicidade de email.
-- [ ] F2.2 Implementar login, refresh e logout. Testar origem, cookie, rotação concorrente, prazos e revogação.
-- [ ] F2.3 Implementar identificação opcional/obrigatória e autorização por rota. Testar criação/listagem de equipe, perfis e erro de duplicidade.
+- [x] F2.1 Migrar usuários, tokens e famílias. Provisionar OWNER local e verificar unicidade de email. Evidência: [service.go](../internal/auth/service.go), [migration 002](../migrations/002_auth_email_case_insensitive_unique.sql) e [testes de integração](../internal/auth/service_integration_test.go).
+- [x] F2.2 Implementar login, refresh e logout. Testar origem, cookie, rotação concorrente, prazos e revogação. Evidência: [service.go](../internal/auth/service.go), [auth.go](../internal/httpapi/auth.go) e [testes](../internal/httpapi/auth_test.go).
+- [x] F2.3 Implementar identificação opcional/obrigatória e autorização por rota. Testar criação/listagem de equipe, perfis e erro de duplicidade. Evidência: [middleware e rotas de equipe](../internal/httpapi/auth.go) e [testes](../internal/httpapi/auth_test.go).
 
 ## F3 — Catálogo
 

@@ -15,6 +15,14 @@ func NewRouterWithOrigins(origins []string) http.Handler {
 }
 
 func NewRouterWithConfig(origins []string, environment string) http.Handler {
+	return newRouter(origins, environment, "strict", nil)
+}
+
+func NewRouterWithAuth(origins []string, environment, sameSite string, service AuthService) http.Handler {
+	return newRouter(origins, environment, sameSite, service)
+}
+
+func newRouter(origins []string, environment, sameSite string, authService AuthService) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -24,6 +32,9 @@ func NewRouterWithConfig(origins []string, environment string) http.Handler {
 	if environment == "development" {
 		mux.HandleFunc("GET /docs-json", openAPIDocumentHandler)
 		mux.HandleFunc("GET /docs", swaggerUIHandler)
+	}
+	if authService != nil {
+		newAuthHandler(authService, environment, sameSite).register(mux, origins)
 	}
 	mux.Handle("/", endpoint(func(w http.ResponseWriter, _ *http.Request) error {
 		return &APIError{StatusCode: http.StatusNotFound, Message: "Cannot find route", ErrorName: "Not Found"}

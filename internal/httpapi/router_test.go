@@ -62,12 +62,31 @@ func TestOpenAPIDocumentDescribesRootCamelCaseAndErrorResponses(t *testing.T) {
 	if document.OpenAPI == "" || document.Paths["/"]["get"].Responses == nil {
 		t.Fatalf("OpenAPI document omits version or GET /: %+v", document)
 	}
+	for _, route := range []struct {
+		path   string
+		method string
+	}{
+		{path: "/auth/login", method: "post"},
+		{path: "/auth/refresh", method: "post"},
+		{path: "/auth/logout", method: "post"},
+		{path: "/team-members", method: "get"},
+		{path: "/team-members", method: "post"},
+	} {
+		if document.Paths[route.path][route.method].Responses == nil {
+			t.Errorf("OpenAPI omits %s %s", strings.ToUpper(route.method), route.path)
+		}
+	}
 	rootProperties := document.Components.Schemas["RootResponse"].Properties
 	if _, ok := rootProperties["message"]; !ok {
 		t.Errorf("RootResponse properties = %#v, want camelCase message", rootProperties)
 	}
 	if _, ok := rootProperties["version"]; !ok {
 		t.Errorf("RootResponse properties = %#v, want version", rootProperties)
+	}
+	for _, schema := range []string{"LoginResponse", "TeamMember", "CreateTeamMember"} {
+		if _, ok := document.Components.Schemas[schema]; !ok {
+			t.Errorf("OpenAPI omits %s schema", schema)
+		}
 	}
 	for _, status := range []string{"400", "401", "403", "409", "422", "429"} {
 		if _, ok := document.Paths["/"]["get"].Responses[status]; !ok {
