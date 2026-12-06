@@ -2,17 +2,19 @@
 
 Estado inicial em 5 de dezembro de 2026. A documentação de planejamento está concluída. As tarefas de implementação estão pendentes. Marcar uma tarefa após verificar o resultado descrito e vincular a evidência da entrega. Os critérios de saída de cada fase estão no [roadmap](../ROADMAP.md).
 
-## F0 — Definição
+## F0 — Base de desenvolvimento
 
-- [x] F0.1 Derivar objetivos, usuários, escopo e cenários de aceite da especificação no [PRD](PRD.md).
-- [x] F0.2 Registrar [regras de compatibilidade e segurança](RULES.md), [arquitetura proposta](ARCHITECTURE.md) e [fluxos de negócio](DESIGN.md).
-- [x] F0.3 Ordenar as entregas, registrar dependências e iniciar este quadro.
+- [x] F0.1–F0.3 Concluir a definição documental do produto, regras, arquitetura, fluxos e plano de implementação.
+- [x] F0.4 Criar módulo Go e servidor em `cmd/api` com `GET /` retornando `{"message":"Enjoy the silence...","version":"0.1.0"}`.
+- [x] F0.5 Cobrir raiz e ausência de rotas demonstrativas com testes HTTP.
+- [x] F0.6 Validar configuração inicial e encerramento gracioso do servidor.
+- [x] F0.7 Configurar PostgreSQL 17 local, convenções, README e dependências.
 
-## F1 — Fundação
+## F1 — Fronteira HTTP e configuração
 
-- [ ] F1.1 Criar módulo e servidor Go, validar variáveis, conexão e porta.
-- [ ] F1.2 Subir PostgreSQL 17 via Compose, aplicar migrations em banco limpo e preparar integração com banco real.
-- [ ] F1.3 Implementar raiz, erros HTTP, CORS, limite global, Swagger e geração de OpenAPI. Verificar as rotas e os middlewares por HTTP.
+- [x] F1.1 Conectar inicialização à configuração, validar conexão PostgreSQL e garantir encerramento do pool.
+- [ ] F1.2 Aplicar migrations em banco limpo e preparar integração com PostgreSQL real.
+- [x] F1.3 Implementar raiz, erros HTTP, CORS, limite global, Swagger e geração de OpenAPI. Verificar as rotas e os middlewares por HTTP.
 - [ ] F1.4 Obter contrato de referência para comparação e esclarecer detalhes não definidos em texto, incluindo transporte da revisão e respostas por rota.
 
 ## F2 — Identidade

@@ -8,7 +8,7 @@ Este documento é uma especificação autossuficiente do comportamento implement
 
 Backend HTTP para um restaurante: expõe cardápio público, aceita pedidos avulsos e pedidos individuais de participantes em uma mesa identificada por token QR, permite que a equipe conduza os pedidos da aprovação à entrega e controla a conta da mesa até o fechamento. Não há pagamento online. O código gera o **token e o caminho** `/mesa/{token}` para cada mesa; a interface web e a imagem do QR Code pertencem a outro sistema.
 
-O serviço é uma API NestJS 12 em TypeScript/ESM, com Prisma 7 e PostgreSQL. Usa `class-validator` para entradas, autenticação JWT, cookies de renovação, políticas por perfil, Swagger e limite global de 100 requisições por 60 segundos. A API não tem prefixo `/api`; escuta em `0.0.0.0:3035` por padrão. `GET /` responde `Hello World!`.
+O serviço é uma API NestJS 12 em TypeScript/ESM, com Prisma 7 e PostgreSQL. Usa `class-validator` para entradas, autenticação JWT, cookies de renovação, políticas por perfil, Swagger e limite global de 100 requisições por 60 segundos. A API não tem prefixo `/api`; escuta em `0.0.0.0:3035` por padrão. `GET /` responde `200` com `{"message":"Enjoy the silence...","version":"0.1.0"}`.
 
 ## 2. Instalação e configuração local
 

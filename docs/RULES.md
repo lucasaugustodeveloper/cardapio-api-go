@@ -2,7 +2,7 @@
 
 ## Contrato público
 
-A [especificação de referência, § 6](../CARDAPIO_API_PROJECT.md) define método, caminho, acesso, campos, filtros e efeitos de cada rota. Preservar também cookies, headers, nomes em camelCase, valores dos enums e distinção entre campo omitido e `null`. Manter os caminhos sem prefixo, `GET /` com resposta literal `Hello World!`, Swagger em `/docs` e OpenAPI em `/docs-json`.
+A [especificação de referência, § 6](../CARDAPIO_API_PROJECT.md) define método, caminho, acesso, campos, filtros e efeitos de cada rota. Preservar também cookies, headers, nomes em camelCase, valores dos enums e distinção entre campo omitido e `null`. Manter os caminhos sem prefixo, `GET /` respondendo `200` com JSON `{"message":"Enjoy the silence...","version":"0.1.0"}`, Swagger em `/docs` e OpenAPI em `/docs-json`.
 
 Preservar o envelope de erro com `statusCode`, `message` e `error`, incluindo `code` ou `unavailableProductIds` quando aplicável. Validar entradas com 400, reproduzir 401/404 de credencial conforme a rota, 403 de perfil, 409 de conflito e 422 de total fora da faixa. Email duplicado retorna 409 com `EMAIL_ALREADY_IN_USE`. Conferir detalhes não explicitados, como o transporte da revisão, contra o OpenAPI ou exemplos observados da referência antes de fixar o contrato Go.
 
