@@ -66,6 +66,26 @@ const openAPIDocument = `{
         }
       }
     },
+    "/categories": {
+      "get": {"operationId": "listCategories", "responses": {"200": {"description": "Categories"}}},
+      "post": {"operationId": "createCategory", "security": [{"BearerAuth": []}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CategoryInput"}}}}, "responses": {"201": {"description": "Created"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}}}
+    },
+    "/categories/{id}": {
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+      "get": {"operationId": "getCategory", "responses": {"200": {"description": "Category"}, "404": {"description": "Not found"}}},
+      "put": {"operationId": "updateCategory", "security": [{"BearerAuth": []}], "responses": {"200": {"description": "Updated"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "Not found"}}},
+      "delete": {"operationId": "deleteCategory", "security": [{"BearerAuth": []}], "responses": {"204": {"description": "Deleted"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "Not found"}, "409": {"$ref": "#/components/responses/Conflict"}}}
+    },
+    "/products": {
+      "get": {"operationId": "listProducts", "parameters": [{"name": "name", "in": "query", "schema": {"type": "string"}}, {"name": "categoryId", "in": "query", "schema": {"type": "string", "format": "uuid"}}, {"name": "available", "in": "query", "schema": {"type": "boolean"}}, {"name": "deleted", "in": "query", "schema": {"type": "boolean"}}, {"name": "page", "in": "query", "schema": {"type": "integer", "minimum": 1, "default": 1}}, {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 20, "default": 20}}], "responses": {"200": {"description": "Product page"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}}},
+      "post": {"operationId": "createProduct", "security": [{"BearerAuth": []}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProductInput"}}}}, "responses": {"201": {"description": "Created"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "422": {"$ref": "#/components/responses/UnprocessableEntity"}}}
+    },
+    "/products/{id}": {
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+      "get": {"operationId": "getProduct", "responses": {"200": {"description": "Product"}, "404": {"description": "Not found"}}},
+      "put": {"operationId": "updateProduct", "security": [{"BearerAuth": []}], "responses": {"200": {"description": "Updated"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "Not found"}, "422": {"$ref": "#/components/responses/UnprocessableEntity"}}},
+      "delete": {"operationId": "deleteProduct", "security": [{"BearerAuth": []}], "responses": {"204": {"description": "Soft deleted"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "Not found"}}}
+    },
     "/": {
       "get": {
         "operationId": "getRoot",
@@ -87,6 +107,14 @@ const openAPIDocument = `{
       "LoginResponse": {"type": "object", "required": ["accessToken", "tokenType", "expiresIn", "role"], "properties": {"accessToken": {"type": "string"}, "tokenType": {"type": "string", "const": "Bearer"}, "expiresIn": {"type": "integer", "example": 900}, "role": {"type": "string", "enum": ["OWNER", "MANAGER", "WAITER", "KITCHEN"]}}},
       "TeamMember": {"type": "object", "required": ["id", "name", "email", "role", "isActive", "createdAt"], "properties": {"id": {"type": "string", "format": "uuid"}, "name": {"type": "string"}, "email": {"type": "string", "format": "email"}, "role": {"type": "string", "enum": ["MANAGER", "WAITER", "KITCHEN"]}, "isActive": {"type": "boolean"}, "createdAt": {"type": "string", "format": "date-time"}}},
       "CreateTeamMember": {"type": "object", "required": ["name", "email", "password", "role"], "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 120}, "email": {"type": "string", "format": "email"}, "password": {"type": "string", "minLength": 12, "maxLength": 128}, "role": {"type": "string", "enum": ["MANAGER", "WAITER", "KITCHEN"]}}},
+      "CategoryInput": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 120}}},
+      "Category": {"type": "object", "required": ["id", "name", "products", "createdAt", "updatedAt"], "properties": {"id": {"type": "string", "format": "uuid"}, "name": {"type": "string"}, "products": {"type": "array", "items": {"$ref": "#/components/schemas/Product"}}, "createdAt": {"type": "string", "format": "date-time"}, "updatedAt": {"type": "string", "format": "date-time"}}},
+      "ProductInput": {"type": "object", "required": ["name", "price", "categoryId"], "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 120}, "description": {"type": "string", "nullable": true}, "price": {"type": "number", "exclusiveMinimum": 0, "multipleOf": 0.01}, "available": {"type": "boolean", "default": true}, "categoryId": {"type": "string", "format": "uuid"}}},
+      "ProductUpdate": {"type": "object", "minProperties": 1, "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 120}, "description": {"type": "string", "nullable": true}, "price": {"type": "number", "exclusiveMinimum": 0, "multipleOf": 0.01}, "available": {"type": "boolean"}, "categoryId": {"type": "string", "format": "uuid"}}},
+      "Product": {"type": "object", "required": ["id", "name", "price", "available", "categoryId", "category", "createdAt", "updatedAt"], "properties": {"id": {"type": "string", "format": "uuid"}, "name": {"type": "string"}, "description": {"type": "string", "nullable": true}, "price": {"type": "number", "example": 12.34}, "available": {"type": "boolean"}, "categoryId": {"type": "string", "format": "uuid"}, "category": {"$ref": "#/components/schemas/CategorySummary"}, "deletedAt": {"type": "string", "format": "date-time", "nullable": true}, "createdAt": {"type": "string", "format": "date-time"}, "updatedAt": {"type": "string", "format": "date-time"}}},
+      "CategorySummary": {"type": "object", "required": ["id", "name"], "properties": {"id": {"type": "string", "format": "uuid"}, "name": {"type": "string"}}},
+      "ProductPage": {"type": "object", "required": ["items", "meta"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/Product"}}, "meta": {"$ref": "#/components/schemas/PageMeta"}}},
+      "PageMeta": {"type": "object", "required": ["page", "limit", "totalItems", "hasNextPage"], "properties": {"page": {"type": "integer"}, "limit": {"type": "integer"}, "totalItems": {"type": "integer"}, "hasNextPage": {"type": "boolean"}}},
       "RootResponse": {
         "type": "object",
         "required": ["message", "version"],

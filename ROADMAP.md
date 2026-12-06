@@ -95,24 +95,24 @@ Cada caixa representa um resultado independente. Uma tarefa só deve ser marcada
 
 ## Fase 4 — Categorias e produtos
 
-- [ ] Implementar `GET /categories` com visibilidade pública. **Aceite:** produtos indisponíveis/inativos não aparecem para público.
-- [ ] Implementar `GET /categories/:id`. **Aceite:** aplica a mesma regra de visibilidade e retorna formato documentado.
-- [ ] Implementar `POST /categories`. **Aceite:** OWNER/MANAGER criam categoria com nome não vazio.
-- [ ] Implementar `PUT /categories/:id`. **Aceite:** OWNER/MANAGER atualizam nome válido.
-- [ ] Implementar `DELETE /categories/:id`. **Aceite:** OWNER/MANAGER removem somente sem produto vinculado; caso contrário 409.
-- [ ] Implementar `GET /products/:id`. **Aceite:** item indisponível/removido é invisível ao público.
-- [ ] Implementar filtro `name` parcial case-insensitive em `GET /products`. **Aceite:** resultados ignoram caixa e correspondem a substring.
-- [ ] Implementar filtro `categoryId`. **Aceite:** somente produtos da categoria indicada retornam.
-- [ ] Implementar filtro `available`. **Aceite:** comportamento público/administrativo segue regra de perfil.
-- [ ] Implementar filtros `deleted=true/false`. **Aceite:** restritos a OWNER/MANAGER.
-- [ ] Implementar paginação `page` iniciando em 1. **Aceite:** valores inválidos recebem 400.
-- [ ] Implementar `limit` padrão e máximo 20. **Aceite:** metadados incluem page, limit, totalItems, hasNextPage.
-- [ ] Implementar `POST /products`. **Aceite:** OWNER/MANAGER criam produto válido e convertem preço corretamente.
-- [ ] Implementar `PUT /products/:id`. **Aceite:** exige ao menos um campo mutável e não atualiza removido.
-- [ ] Implementar `DELETE /products/:id`. **Aceite:** marca `deletedAt`, preserva histórico.
+- [x] Implementar `GET /categories` com visibilidade pública. **Aceite:** produtos indisponíveis/inativos não aparecem para público.
+- [x] Implementar `GET /categories/:id`. **Aceite:** aplica a mesma regra de visibilidade e retorna formato documentado.
+- [x] Implementar `POST /categories`. **Aceite:** OWNER/MANAGER criam categoria com nome não vazio.
+- [x] Implementar `PUT /categories/:id`. **Aceite:** OWNER/MANAGER atualizam nome válido.
+- [x] Implementar `DELETE /categories/:id`. **Aceite:** OWNER/MANAGER removem somente sem produto vinculado; caso contrário 409.
+- [x] Implementar `GET /products/:id`. **Aceite:** item indisponível/removido é invisível ao público.
+- [x] Implementar filtro `name` parcial case-insensitive em `GET /products`. **Aceite:** resultados ignoram caixa e correspondem a substring.
+- [x] Implementar filtro `categoryId`. **Aceite:** somente produtos da categoria indicada retornam.
+- [x] Implementar filtro `available`. **Aceite:** comportamento público/administrativo segue regra de perfil.
+- [x] Implementar filtros `deleted=true/false`. **Aceite:** restritos a OWNER/MANAGER.
+- [x] Implementar paginação `page` iniciando em 1. **Aceite:** valores inválidos recebem 400.
+- [x] Implementar `limit` padrão e máximo 20. **Aceite:** metadados incluem page, limit, totalItems, hasNextPage.
+- [x] Implementar `POST /products`. **Aceite:** OWNER/MANAGER criam produto válido e convertem preço corretamente.
+- [x] Implementar `PUT /products/:id`. **Aceite:** exige ao menos um campo mutável e não atualiza removido.
+- [x] Implementar `DELETE /products/:id`. **Aceite:** marca `deletedAt`, preserva histórico.
 - [ ] Garantir que pedido rejeite produto removido ou indisponível. **Aceite:** erro inclui `unavailableProductIds` quando aplicável. Implementado na FASE 5.
-- [ ] Testar cada rota de categoria por perfil e status. **Aceite:** contratos e permissões cobertos.
-- [ ] Testar filtros públicos/admin, paginação, limites financeiros e exclusão lógica. **Aceite:** casos-limite cobertos.
+- [x] Testar cada rota de categoria por perfil e status. **Aceite:** contratos e permissões cobertos.
+- [x] Testar filtros públicos/admin, paginação, limites financeiros e exclusão lógica. **Aceite:** casos-limite cobertos.
 
 ## Fase 5 — Pedido avulso e ciclo operacional
 

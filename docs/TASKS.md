@@ -1,6 +1,6 @@
 # Plano de implementação
 
-Estado em 6 de dezembro de 2026. A documentação de planejamento, F0, as entregas F1.1–F1.3 e identidade (F2) estão concluídas. Marcar uma tarefa após verificar o resultado descrito e vincular a evidência da entrega. Os critérios de saída de cada fase estão no [roadmap](../ROADMAP.md).
+Estado em 6 de dezembro de 2026. A documentação de planejamento, F0, F1 e identidade estão concluídas. Marcar uma tarefa após verificar o resultado descrito e vincular a evidência da entrega. Os critérios de saída de cada fase estão no [roadmap](../ROADMAP.md).
 
 ## F0 — Base de desenvolvimento
 
@@ -23,11 +23,11 @@ Estado em 6 de dezembro de 2026. A documentação de planejamento, F0, as entreg
 - [x] F2.2 Implementar login, refresh e logout. Testar origem, cookie, rotação concorrente, prazos e revogação. Evidência: [service.go](../internal/auth/service.go), [auth.go](../internal/httpapi/auth.go) e [testes](../internal/httpapi/auth_test.go).
 - [x] F2.3 Implementar identificação opcional/obrigatória e autorização por rota. Testar criação/listagem de equipe, perfis e erro de duplicidade. Evidência: [middleware e rotas de equipe](../internal/httpapi/auth.go) e [testes](../internal/httpapi/auth_test.go).
 
-## F3 — Catálogo
+## Catálogo — entrega da FASE 4 do roadmap
 
-- [ ] F3.1 Migrar categorias e produtos e testar vínculo obrigatório e exclusão de categoria com produto.
-- [ ] F3.2 Implementar escrita administrativa, conversão monetária, disponibilidade e remoção lógica.
-- [ ] F3.3 Implementar leitura de categorias e produtos, filtros e metadados de paginação. Verificar visibilidade por perfil.
+- [x] Migrar categorias e produtos e testar vínculo obrigatório e exclusão de categoria com produto. Evidência: [schema inicial](../migrations/001_initial_schema.sql) e [testes de integração](../internal/menu/service_integration_test.go).
+- [x] Implementar escrita administrativa, conversão monetária, disponibilidade e remoção lógica. Evidência: [serviço de catálogo](../internal/menu/service.go) e [rotas HTTP](../internal/httpapi/menu.go).
+- [x] Implementar leitura de categorias e produtos, filtros e metadados de paginação. Verificar visibilidade por perfil. Evidência: [serviço de catálogo](../internal/menu/service.go), [testes HTTP](../internal/httpapi/router_test.go) e [OpenAPI](../internal/httpapi/openapi.go).
 
 ## F4 — Pedidos
 
