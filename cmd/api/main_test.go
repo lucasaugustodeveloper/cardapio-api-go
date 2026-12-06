@@ -9,7 +9,7 @@ import (
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/config"
 )
 
-func TestNewHTTPServerWiresRootAndAuthenticatedOrderRoutes(t *testing.T) {
+func TestNewHTTPServerWiresRootAndAuthenticatedOrderAndTableRoutes(t *testing.T) {
 	db, err := sql.Open("pgx", "postgres://test:test@localhost:5432/cardapio_test?sslmode=disable")
 	if err != nil {
 		t.Fatalf("open lazy test database: %v", err)
@@ -35,5 +35,10 @@ func TestNewHTTPServerWiresRootAndAuthenticatedOrderRoutes(t *testing.T) {
 	server.Handler.ServeHTTP(orders, httptest.NewRequest(http.MethodGet, "/orders", nil))
 	if orders.Code != http.StatusUnauthorized {
 		t.Fatalf("GET /orders without credentials status=%d body=%q, want registered protected route", orders.Code, orders.Body.String())
+	}
+	tables := httptest.NewRecorder()
+	server.Handler.ServeHTTP(tables, httptest.NewRequest(http.MethodGet, "/tables", nil))
+	if tables.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /tables without credentials status=%d body=%q, want registered protected route", tables.Code, tables.Body.String())
 	}
 }

@@ -132,6 +132,12 @@ func TestOpenAPIDocumentDescribesRootCamelCaseAndErrorResponses(t *testing.T) {
 		{path: "/orders/{id}/tracking", method: "get"},
 		{path: "/orders/{id}/participant-cancellation", method: "post"},
 		{path: "/orders/{id}/status", method: "patch"},
+		{path: "/tables/resolve/{token}", method: "get"},
+		{path: "/tables", method: "get"},
+		{path: "/tables", method: "post"},
+		{path: "/tables/{id}/deactivate", method: "patch"},
+		{path: "/tables/{id}/qr-token", method: "patch"},
+		{path: "/tables/{id}", method: "delete"},
 	} {
 		if document.Paths[route.path][route.method] == nil {
 			t.Errorf("OpenAPI omits %s %s", strings.ToUpper(route.method), route.path)

@@ -1,2 +1,2 @@
-// Package tables contains table, visit, participant, basket, and account use cases.
+// Package tables manages table QR credentials and shared dining visits.
 package tables

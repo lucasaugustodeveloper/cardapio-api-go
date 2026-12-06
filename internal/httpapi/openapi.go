@@ -15,7 +15,8 @@ const openAPIDocument = `{
     {"name": "auth", "description": "Authentication and team access"},
     {"name": "categories", "description": "Menu categories"},
     {"name": "products", "description": "Menu products"},
-    {"name": "orders", "description": "Order creation, tracking and operations"}
+    {"name": "orders", "description": "Order creation, tracking and operations"},
+    {"name": "tables", "description": "Dining tables and QR tokens"}
   ],
   "paths": {
     "/auth/login": {
@@ -96,6 +97,26 @@ const openAPIDocument = `{
       "get": {"tags": ["products"], "operationId": "getProduct", "responses": {"200": {"description": "Product"}, "404": {"description": "Not found"}}},
       "put": {"tags": ["products"], "operationId": "updateProduct", "security": [{"BearerAuth": []}], "responses": {"200": {"description": "Updated"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "Not found"}, "422": {"$ref": "#/components/responses/UnprocessableEntity"}}},
       "delete": {"tags": ["products"], "operationId": "deleteProduct", "security": [{"BearerAuth": []}], "responses": {"204": {"description": "Soft deleted"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "Not found"}}}
+    },
+    "/tables/resolve/{token}": {
+      "parameters": [{"name": "token", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {"tags": ["tables"], "operationId": "resolveTableQR", "responses": {"200": {"description": "Active table label", "content": {"application/json": {"schema": {"type": "object", "required": ["label"], "properties": {"label": {"type": "string"}}}}}}, "404": {"description": "Table not found"}}}
+    },
+    "/tables": {
+      "get": {"tags": ["tables"], "operationId": "listTables", "security": [{"BearerAuth": []}], "parameters": [{"name": "active", "in": "query", "schema": {"type": "boolean"}}, {"name": "from", "in": "query", "schema": {"type": "string", "format": "date-time"}}, {"name": "to", "in": "query", "schema": {"type": "string", "format": "date-time"}}], "responses": {"200": {"description": "Tables"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}}},
+      "post": {"tags": ["tables"], "operationId": "createTable", "security": [{"BearerAuth": []}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["label"], "properties": {"label": {"type": "string", "minLength": 1, "maxLength": 120}}}}}}, "responses": {"201": {"description": "Created with a relative menu URL"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}}}
+    },
+    "/tables/{id}/deactivate": {
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+      "patch": {"tags": ["tables"], "operationId": "deactivateTable", "security": [{"BearerAuth": []}], "responses": {"204": {"description": "Deactivated"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "Not found"}}}
+    },
+    "/tables/{id}/qr-token": {
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+      "patch": {"tags": ["tables"], "operationId": "rotateTableQRToken", "security": [{"BearerAuth": []}], "responses": {"200": {"description": "New relative menu URL"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "Not found"}}}
+    },
+    "/tables/{id}": {
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+      "delete": {"tags": ["tables"], "operationId": "deleteTable", "security": [{"BearerAuth": []}], "responses": {"204": {"description": "Soft deleted and QR token revoked"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "Not found"}}}
     },
     "/orders": {
       "get": {"tags": ["orders"], "operationId": "listOrders", "security": [{"BearerAuth": []}], "responses": {"200": {"description": "Operational queue visible to the authenticated profile"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}}},

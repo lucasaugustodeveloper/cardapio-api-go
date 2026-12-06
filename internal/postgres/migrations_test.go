@@ -105,7 +105,29 @@ func TestApplyMigrationsOnDedicatedPostgresDatabase(t *testing.T) {
 		t.Fatal("migration history table was not created")
 	}
 	assertInitialSchema(t, ctx, db)
+	assertStandaloneOrderCompatibility(t, ctx, db)
 	assertScopedConnectionLifecycle(t, ctx, db)
+}
+
+func assertStandaloneOrderCompatibility(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
+	var orderID string
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO "Order" ("customerName", "subtotalCents", "totalCents", "trackingTokenHash")
+		VALUES ('Legacy order', 100, 100, decode(md5(random()::text) || md5(clock_timestamp()::text), 'hex'))
+		RETURNING "id"::text`).Scan(&orderID); err != nil {
+		t.Fatalf("insert standalone order after table schema migration: %v", err)
+	}
+	defer func() { _, _ = db.ExecContext(ctx, `DELETE FROM "Order" WHERE "id" = $1`, orderID) }()
+	var hasTable, hasAccount, hasSession, hasParticipant bool
+	if err := db.QueryRowContext(ctx, `
+		SELECT "tableId" IS NOT NULL, "accountId" IS NOT NULL, "sessionId" IS NOT NULL, "participantId" IS NOT NULL
+		FROM "Order" WHERE "id" = $1`, orderID).Scan(&hasTable, &hasAccount, &hasSession, &hasParticipant); err != nil {
+		t.Fatalf("read standalone order table links: %v", err)
+	}
+	if hasTable || hasAccount || hasSession || hasParticipant {
+		t.Fatalf("standalone order unexpectedly has table links: table=%v account=%v session=%v participant=%v", hasTable, hasAccount, hasSession, hasParticipant)
+	}
 }
 
 func assertScopedConnectionLifecycle(t *testing.T, ctx context.Context, db *sql.DB) {

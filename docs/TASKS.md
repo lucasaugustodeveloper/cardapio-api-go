@@ -37,8 +37,8 @@ Estado em 6 de dezembro de 2026. A documentação de planejamento, F0, F1 e iden
 
 ## F5 — Visitas
 
-- [ ] F5.1 Migrar mesas, contas, sessões, participantes, cestas e vínculos de pedidos. Verificar índices únicos de visita e compatibilidade com pedidos avulsos já persistidos.
-- [ ] F5.2 Implementar criação, consulta com filtros, desativação, rotação, resolução e exclusão lógica de mesa. Testar invalidação do QR.
+- [x] F5.1 Migrar mesas, contas, sessões, participantes, cestas e vínculos de pedidos. Verificar índices únicos de visita e compatibilidade com pedidos avulsos já persistidos. Evidência: `migrations/001_initial_schema.sql`, `TestEmbeddedInitialMigrationDefinesDomainSchema`, `TestApplyMigrationsOnDedicatedPostgresDatabase`.
+- [x] F5.2 Implementar criação, consulta com filtros, desativação, rotação, resolução e exclusão lógica de mesa. Testar invalidação do QR. Evidência: `internal/tables/service.go`, `internal/httpapi/tables.go`, `internal/httpapi/openapi.go`, `TestTableQRLifecycleOnPostgres`, `TestResolveTableQRIsPublicAndReturnsOnlyLabel`, `TestTableAdministrationRequiresOwnerOrManager`.
 - [ ] F5.3 Implementar ingresso e leitura compartilhada. Testar primeiros ingressos simultâneos, escopo do token e revisão obsoleta.
 - [ ] F5.4 Implementar edição da cesta, observação e saída. Verificar limites, limpeza e isolamento entre participantes.
 - [ ] F5.5 Implementar envio individual, alias e cancelamento pelo criador. Testar rollback, cesta alheia preservada e cancelamento após início do preparo recusado.

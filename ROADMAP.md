@@ -148,13 +148,13 @@ Cada caixa representa um resultado independente. Uma tarefa só deve ser marcada
 
 ## Fase 6 — Mesas, tokens QR e sessão
 
-- [ ] Implementar `GET /tables/resolve/:token`. **Aceite:** só token válido de mesa ativa retorna `{label}`.
-- [ ] Implementar `GET /tables` para OWNER/MANAGER. **Aceite:** excluídas não aparecem; filtros active/from/to são validados.
-- [ ] Implementar `POST /tables`. **Aceite:** cria mesa e retorna `menuUrl` relativo `/mesa/{token}`.
-- [ ] Persistir somente hash do token QR. **Aceite:** token anterior não é recuperável do banco.
-- [ ] Implementar desativação de mesa. **Aceite:** `PATCH /tables/:id/deactivate` bloqueia resolução/entrada futura.
-- [ ] Implementar rotação QR. **Aceite:** `PATCH /tables/:id/qr-token` invalida token antigo e retorna novo menuUrl.
-- [ ] Implementar exclusão lógica de mesa. **Aceite:** `DELETE /tables/:id` desativa, revoga token e retorna 204.
+- [x] Implementar `GET /tables/resolve/:token`. **Aceite:** só token válido de mesa ativa retorna `{label}`. Evidência: `internal/httpapi/tables.go`, `internal/httpapi/openapi.go`, `TestResolveTableQRIsPublicAndReturnsOnlyLabel`, `TestTableQRLifecycleOnPostgres`.
+- [x] Implementar `GET /tables` para OWNER/MANAGER. **Aceite:** excluídas não aparecem; filtros active/from/to são validados. Evidência: `internal/tables/service.go`, `internal/httpapi/openapi.go`, `TestTableCreateAndFiltersRejectInvalidInput`, `TestTableListValidatesFiltersBeforeCallingService`.
+- [x] Implementar `POST /tables`. **Aceite:** cria mesa e retorna `menuUrl` relativo `/mesa/{token}`. Evidência: `internal/httpapi/tables.go`, `internal/httpapi/openapi.go`, `TestTableAdministrationRequiresOwnerOrManager`, `TestTableQRLifecycleOnPostgres`.
+- [x] Persistir somente hash do token QR. **Aceite:** token anterior não é recuperável do banco. Evidência: `TestTableQRLifecycleOnPostgres`.
+- [x] Implementar desativação de mesa. **Aceite:** `PATCH /tables/:id/deactivate` bloqueia resolução/entrada futura. Evidência: `internal/httpapi/tables.go`, `TestTableQRLifecycleOnPostgres`.
+- [x] Implementar rotação QR. **Aceite:** `PATCH /tables/:id/qr-token` invalida token antigo e retorna novo menuUrl. Evidência: `internal/httpapi/tables.go`, `TestTableQRLifecycleOnPostgres`.
+- [x] Implementar exclusão lógica de mesa. **Aceite:** `DELETE /tables/:id` desativa, revoga token e retorna 204. Evidência: `internal/httpapi/tables.go`, `TestTableQRLifecycleOnPostgres`.
 - [ ] Implementar entrada pública de participante por QR. **Aceite:** `POST /table-order-sessions` valida mesa/token e nome.
 - [ ] Criar conta OPEN e sessão na primeira entrada. **Aceite:** conta e sessão são criadas atomicamente.
 - [ ] Fazer entradas subsequentes juntarem a sessão ativa. **Aceite:** participantes da mesma visita recebem sessionId comum.

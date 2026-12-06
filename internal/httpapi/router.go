@@ -30,11 +30,15 @@ func NewRouterWithOrders(origins []string, environment, sameSite string, orderSe
 	return newRouter(origins, environment, sameSite, nil, nil, orderService)
 }
 
-func NewRouterWithCatalogAndOrders(origins []string, environment, sameSite string, authService AuthService, catalogService CatalogService, orderService OrdersService) http.Handler {
-	return newRouter(origins, environment, sameSite, authService, catalogService, orderService)
+func NewRouterWithCatalogAndOrders(origins []string, environment, sameSite string, authService AuthService, catalogService CatalogService, orderService OrdersService, tableServices ...TablesService) http.Handler {
+	return newRouter(origins, environment, sameSite, authService, catalogService, orderService, tableServices...)
 }
 
-func newRouter(origins []string, environment, sameSite string, authService AuthService, catalogService CatalogService, orderService OrdersService) http.Handler {
+func NewRouterWithTables(origins []string, environment, sameSite string, authService AuthService, tableService TablesService) http.Handler {
+	return newRouter(origins, environment, sameSite, authService, nil, nil, tableService)
+}
+
+func newRouter(origins []string, environment, sameSite string, authService AuthService, catalogService CatalogService, orderService OrdersService, tableServices ...TablesService) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -53,6 +57,9 @@ func newRouter(origins []string, environment, sameSite string, authService AuthS
 	}
 	if orderService != nil {
 		(&ordersHandler{service: orderService, auth: authService}).register(mux)
+	}
+	if len(tableServices) > 0 && tableServices[0] != nil {
+		(&tablesHandler{service: tableServices[0], auth: authService}).register(mux)
 	}
 	mux.Handle("/", endpoint(func(w http.ResponseWriter, _ *http.Request) error {
 		return &APIError{StatusCode: http.StatusNotFound, Message: "Cannot find route", ErrorName: "Not Found"}

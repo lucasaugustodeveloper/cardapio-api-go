@@ -20,6 +20,7 @@ import (
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/orders"
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/postgres"
 	serverruntime "github.com/lucasaugustodeveloper/cardapio-api-go/internal/runtime"
+	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/tables"
 	"github.com/lucasaugustodeveloper/cardapio-api-go/migrations"
 )
 
@@ -61,6 +62,7 @@ func newHTTPServer(cfg config.Config, db *sql.DB) *http.Server {
 		auth.NewService(db, []byte(cfg.JWTSecret), nil),
 		menu.NewService(db),
 		orders.NewService(db),
+		tables.NewService(db),
 	)
 	return &http.Server{
 		Addr:    fmt.Sprintf("0.0.0.0:%d", cfg.Port),
