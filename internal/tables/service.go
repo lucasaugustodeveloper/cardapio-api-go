@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/auth"
 	orderdomain "github.com/lucasaugustodeveloper/cardapio-api-go/internal/orders"
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/tokens"
 )
@@ -26,6 +27,8 @@ var (
 	ErrUnavailableProduct      = errors.New("basket product is unavailable")
 	ErrBasketItemNotFound      = errors.New("basket item not found")
 	ErrEmptyBasket             = errors.New("participant basket is empty")
+	ErrForbidden               = errors.New("table operation is forbidden")
+	ErrBatchConflict           = errors.New("table order batch conflicted")
 )
 
 var tableUUIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -124,6 +127,142 @@ type SentOrder struct {
 	orderdomain.CreatedOrder
 	Revision  int  `json:"revision"`
 	Confirmed bool `json:"confirmed,omitempty"`
+}
+
+func (s *Service) TableOrders(ctx context.Context, tableID string) ([]orderdomain.Order, error) {
+	if s == nil || s.db == nil || !tableUUIDPattern.MatchString(tableID) {
+		return nil, ErrInvalidInput
+	}
+	var accountID string
+	err := s.db.QueryRowContext(ctx, `SELECT "id"::text FROM "TableAccount" WHERE "tableId" = $1 AND "status" IN ('OPEN', 'CLOSE_REQUESTED')`, tableID).Scan(&accountID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load active table account: %w", err)
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT "id"::text, COALESCE("customerName", ''), "status", "subtotalCents", "totalCents", "createdAt", "updatedAt"
+		FROM "Order"
+		WHERE "accountId" = $1 AND "status" <> 'CANCELLED'
+		ORDER BY "createdAt", "id"`, accountID)
+	if err != nil {
+		return nil, fmt.Errorf("list active table orders: %w", err)
+	}
+	defer rows.Close()
+	orders := make([]orderdomain.Order, 0)
+	for rows.Next() {
+		var order orderdomain.Order
+		if err := rows.Scan(&order.ID, &order.CustomerName, &order.Status, &order.SubtotalCents, &order.TotalCents, &order.CreatedAt, &order.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan active table order: %w", err)
+		}
+		order.Items = make([]orderdomain.OrderItem, 0)
+		itemRows, err := s.db.QueryContext(ctx, `SELECT "id"::text, COALESCE("productId"::text, ''), "productName", "unitPriceCents", "quantity", "lineTotalCents", "participantName", "observation" FROM "OrderItem" WHERE "orderId" = $1 ORDER BY "id"`, order.ID)
+		if err != nil {
+			return nil, fmt.Errorf("list table order items: %w", err)
+		}
+		for itemRows.Next() {
+			var item orderdomain.OrderItem
+			if err := itemRows.Scan(&item.ID, &item.ProductID, &item.ProductName, &item.UnitPriceCents, &item.Quantity, &item.LineTotalCents, &item.ParticipantName, &item.Observation); err != nil {
+				itemRows.Close()
+				return nil, fmt.Errorf("scan table order item: %w", err)
+			}
+			order.Items = append(order.Items, item)
+		}
+		if err := itemRows.Err(); err != nil {
+			itemRows.Close()
+			return nil, fmt.Errorf("iterate table order items: %w", err)
+		}
+		itemRows.Close()
+		orders = append(orders, order)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate active table orders: %w", err)
+	}
+	return orders, nil
+}
+
+func (s *Service) TransitionAccountOrders(ctx context.Context, tableID string, target orderdomain.Status, principal auth.Principal) (int, error) {
+	if s == nil || s.db == nil || !tableUUIDPattern.MatchString(tableID) || strings.TrimSpace(principal.ID) == "" {
+		return 0, ErrInvalidInput
+	}
+	if principal.Role != auth.RoleOwner && principal.Role != auth.RoleManager && principal.Role != auth.RoleWaiter {
+		return 0, ErrForbidden
+	}
+	var eligible []orderdomain.Status
+	switch target {
+	case orderdomain.StatusSentToKitchen:
+		eligible = []orderdomain.Status{orderdomain.StatusPendingWaitress}
+	case orderdomain.StatusCancelled:
+		eligible = []orderdomain.Status{orderdomain.StatusPendingWaitress, orderdomain.StatusSentToKitchen}
+	default:
+		return 0, ErrInvalidInput
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin table order batch: %w", err)
+	}
+	defer tx.Rollback()
+	var accountID string
+	err = tx.QueryRowContext(ctx, `SELECT "id"::text FROM "TableAccount" WHERE "tableId" = $1 AND "status" IN ('OPEN', 'CLOSE_REQUESTED') FOR UPDATE`, tableID).Scan(&accountID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("lock active table account: %w", err)
+	}
+	ids := make([]string, 0)
+	orderRows, err := tx.QueryContext(ctx, `SELECT "id"::text FROM "Order" WHERE "accountId" = $1 AND "status" = ANY($2) ORDER BY "id" FOR UPDATE`, accountID, statusStrings(eligible))
+	if err != nil {
+		return 0, fmt.Errorf("select eligible table orders: %w", err)
+	}
+	for orderRows.Next() {
+		var id string
+		if err := orderRows.Scan(&id); err != nil {
+			orderRows.Close()
+			return 0, fmt.Errorf("scan eligible table order: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := orderRows.Err(); err != nil {
+		orderRows.Close()
+		return 0, fmt.Errorf("iterate eligible table orders: %w", err)
+	}
+	orderRows.Close()
+	if len(ids) == 0 {
+		if err := tx.Commit(); err != nil {
+			return 0, fmt.Errorf("commit empty table order batch: %w", err)
+		}
+		return 0, nil
+	}
+	var result sql.Result
+	if target == orderdomain.StatusSentToKitchen {
+		result, err = tx.ExecContext(ctx, `UPDATE "Order" SET "status" = $1, "approvedByUserId" = $2, "approvedByRole" = $3, "approvedAt" = now(), "updatedAt" = now() WHERE "id" = ANY($4) AND "status" = 'PENDING_WAITRESS'`, target, principal.ID, principal.Role, ids)
+	} else {
+		result, err = tx.ExecContext(ctx, `UPDATE "Order" SET "status" = $1, "cancelledAt" = now(), "updatedAt" = now() WHERE "id" = ANY($2) AND "status" = ANY($3)`, target, ids, statusStrings(eligible))
+	}
+	if err != nil {
+		return 0, fmt.Errorf("update table order batch: %w", err)
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count changed table orders: %w", err)
+	}
+	if changed != int64(len(ids)) {
+		return 0, ErrBatchConflict
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit table order batch: %w", err)
+	}
+	return len(ids), nil
+}
+
+func statusStrings(statuses []orderdomain.Status) []string {
+	values := make([]string, len(statuses))
+	for i, status := range statuses {
+		values[i] = string(status)
+	}
+	return values
 }
 
 func (s *Service) Create(ctx context.Context, label string) (CreatedTable, error) {

@@ -184,12 +184,12 @@ Cada caixa representa um resultado independente. Uma tarefa só deve ser marcada
 - [x] Implementar `POST /table-order-sessions/:sessionId/orders`. **Aceite:** exige token próprio e rejeita sessão/conta bloqueada. Evidência: `TestSendBasketRejectsEmptyOrUnavailableBasketWithoutClearingItOnPostgres`, `TestSessionOrderSendAndConfirmAliasUsesParticipantTokenAndRevision`.
 - [x] Implementar alias legado `/table-order-sessions/:sessionId/confirm`. **Aceite:** mesmo efeito de envio e resposta acrescenta `confirmed:true`. Evidência: `TestSessionOrderSendAndConfirmAliasUsesParticipantTokenAndRevision`.
 - [x] Implementar cancelamento pelo participante criador. **Aceite:** cancela antes de PREPARING; depois disso retorna conflito/negação conforme contrato. Evidência: `TestSendBasketCreatesIndividualOrderSnapshotsAndPreservesOtherBasketOnPostgres`, `TestParticipantCancellationRequiresOwnerTokenAndStopsAtPreparation`.
-- [ ] Implementar `GET /tables/:tableId/orders`. **Aceite:** OWNER/MANAGER/WAITER veem pedidos não cancelados da conta ativa, inclusive pendentes, com total correspondente.
-- [ ] Implementar envio para cozinha em lote. **Aceite:** aprova todos pendentes da conta em transação e registra auditoria individual.
-- [ ] Implementar cancelamento em lote. **Aceite:** cancela todos PENDING_WAITRESS/SENT_TO_KITCHEN da conta em transação.
-- [ ] Impedir lote parcialmente aplicado em conflito concorrente. **Aceite:** uma corrida aborta toda a transação.
-- [ ] Implementar autorização de lote para OWNER/MANAGER/WAITER. **Aceite:** outros perfis recebem 403.
-- [ ] Testar lote vazio, lote concorrente, falha intermediária e contagem de afetados. **Aceite:** não há atualização parcial.
+- [x] Implementar `GET /tables/:tableId/orders`. **Aceite:** OWNER/MANAGER/WAITER veem pedidos não cancelados da conta ativa, inclusive pendentes, com total correspondente. Evidência: `TestTableOrdersListsOnlyNonCancelledOrdersFromActiveAccountOnPostgres` e `TestTableOrderOperationsAllowWaiterAndDenyKitchen`.
+- [x] Implementar envio para cozinha em lote. **Aceite:** aprova todos pendentes da conta em transação e registra auditoria individual. Evidência: `TestBatchTransitionAccountOrdersApprovesWithAuditThenCancelsEligibleOrdersOnPostgres`.
+- [x] Implementar cancelamento em lote. **Aceite:** cancela todos PENDING_WAITRESS/SENT_TO_KITCHEN da conta em transação. Evidência: `TestBatchTransitionAccountOrdersApprovesWithAuditThenCancelsEligibleOrdersOnPostgres`.
+- [x] Impedir lote parcialmente aplicado em conflito concorrente. **Aceite:** uma corrida aborta toda a transação. Evidência: `TestConcurrentBatchTransitionAccountOrdersHasOneCompleteWinnerOnPostgres` e `TestBatchTransitionAccountOrdersRollsBackOnIntermediateDatabaseFailureOnPostgres`.
+- [x] Implementar autorização de lote para OWNER/MANAGER/WAITER. **Aceite:** outros perfis recebem 403. Evidência: `TestTableOrderOperationsAllowWaiterAndDenyKitchen`.
+- [x] Testar lote vazio, lote concorrente, falha intermediária e contagem de afetados. **Aceite:** não há atualização parcial. Evidência: `TestBatchTransitionAccountOrdersApprovesWithAuditThenCancelsEligibleOrdersOnPostgres`, `TestConcurrentBatchTransitionAccountOrdersHasOneCompleteWinnerOnPostgres` e `TestBatchTransitionAccountOrdersRollsBackOnIntermediateDatabaseFailureOnPostgres`.
 
 ## Fase 8 — Conta da mesa
 

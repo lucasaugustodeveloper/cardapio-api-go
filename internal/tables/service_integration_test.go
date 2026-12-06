@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/auth"
 	orderdomain "github.com/lucasaugustodeveloper/cardapio-api-go/internal/orders"
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/postgres"
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/tokens"
@@ -769,6 +770,191 @@ func TestSendBasketRejectsEmptyOrUnavailableBasketWithoutClearingItOnPostgres(t 
 	if basketCount != 1 || orderCount != 0 || revision != mutation.Revision {
 		t.Fatalf("after rejected send basket=%d orders=%d revision=%d; want 1, 0, %d", basketCount, orderCount, revision, mutation.Revision)
 	}
+}
+
+func TestTableOrdersListsOnlyNonCancelledOrdersFromActiveAccountOnPostgres(t *testing.T) {
+	db := openTablesTestDatabase(t)
+	ctx := context.Background()
+	service := NewService(db)
+	table, err := service.Create(ctx, "Operational orders")
+	if err != nil {
+		t.Fatalf("Create(table): %v", err)
+	}
+	t.Cleanup(func() { cleanupVisitTestData(t, db, table.ID) })
+	participant, err := service.Join(ctx, table.Token, "Alice")
+	if err != nil {
+		t.Fatalf("Join(): %v", err)
+	}
+	pending := insertTableTestOrder(t, ctx, db, table.ID, participant.SessionID, participant.ParticipantID, "PENDING_WAITRESS", 800)
+	approved := insertTableTestOrder(t, ctx, db, table.ID, participant.SessionID, participant.ParticipantID, "SENT_TO_KITCHEN", 1200)
+	insertTableTestOrder(t, ctx, db, table.ID, participant.SessionID, participant.ParticipantID, "CANCELLED", 500)
+
+	orders, err := service.TableOrders(ctx, table.ID)
+	if err != nil {
+		t.Fatalf("TableOrders(): %v", err)
+	}
+	if len(orders) != 2 {
+		t.Fatalf("TableOrders() returned %d orders, want pending and approved only: %+v", len(orders), orders)
+	}
+	var total int64
+	seen := map[string]bool{}
+	for _, order := range orders {
+		seen[order.ID] = true
+		total += int64(order.TotalCents)
+	}
+	if !seen[pending] || !seen[approved] || total != 2000 {
+		t.Fatalf("TableOrders() ids=%v total=%d, want active non-cancelled orders totaling 2000 cents", seen, total)
+	}
+}
+
+func TestBatchTransitionAccountOrdersApprovesWithAuditThenCancelsEligibleOrdersOnPostgres(t *testing.T) {
+	db := openTablesTestDatabase(t)
+	ctx := context.Background()
+	service := NewService(db)
+	table, err := service.Create(ctx, "Batch operations")
+	if err != nil {
+		t.Fatalf("Create(table): %v", err)
+	}
+	t.Cleanup(func() { cleanupVisitTestData(t, db, table.ID) })
+	participant, err := service.Join(ctx, table.Token, "Alice")
+	if err != nil {
+		t.Fatalf("Join(): %v", err)
+	}
+	pendingA := insertTableTestOrder(t, ctx, db, table.ID, participant.SessionID, participant.ParticipantID, "PENDING_WAITRESS", 300)
+	pendingB := insertTableTestOrder(t, ctx, db, table.ID, participant.SessionID, participant.ParticipantID, "PENDING_WAITRESS", 400)
+	userID := createTableTestUser(t, ctx, db, "WAITER")
+	principal := auth.Principal{ID: userID, Role: auth.RoleWaiter}
+
+	approved, err := service.TransitionAccountOrders(ctx, table.ID, orderdomain.StatusSentToKitchen, principal)
+	if err != nil || approved != 2 {
+		t.Fatalf("approve batch = %d, %v; want 2, nil", approved, err)
+	}
+	var audited int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM "Order" WHERE "id" IN ($1, $2) AND "status" = 'SENT_TO_KITCHEN' AND "approvedByUserId" = $3 AND "approvedByRole" = 'WAITER' AND "approvedAt" IS NOT NULL`, pendingA, pendingB, userID).Scan(&audited); err != nil {
+		t.Fatalf("count approved audit records: %v", err)
+	}
+	if audited != 2 {
+		t.Fatalf("audited approvals = %d, want 2", audited)
+	}
+	insertTableTestOrder(t, ctx, db, table.ID, participant.SessionID, participant.ParticipantID, "PENDING_WAITRESS", 500)
+	cancelled, err := service.TransitionAccountOrders(ctx, table.ID, orderdomain.StatusCancelled, principal)
+	if err != nil || cancelled != 3 {
+		t.Fatalf("cancel batch = %d, %v; want pending and sent orders (3), nil", cancelled, err)
+	}
+	empty, err := service.TransitionAccountOrders(ctx, table.ID, orderdomain.StatusCancelled, principal)
+	if err != nil || empty != 0 {
+		t.Fatalf("empty cancel batch = %d, %v; want 0, nil", empty, err)
+	}
+}
+
+func TestConcurrentBatchTransitionAccountOrdersHasOneCompleteWinnerOnPostgres(t *testing.T) {
+	db := openTablesTestDatabase(t)
+	ctx := context.Background()
+	service := NewService(db)
+	table, err := service.Create(ctx, "Concurrent batch")
+	if err != nil {
+		t.Fatalf("Create(table): %v", err)
+	}
+	t.Cleanup(func() { cleanupVisitTestData(t, db, table.ID) })
+	participant, err := service.Join(ctx, table.Token, "Alice")
+	if err != nil {
+		t.Fatalf("Join(): %v", err)
+	}
+	for i := 0; i < 3; i++ {
+		insertTableTestOrder(t, ctx, db, table.ID, participant.SessionID, participant.ParticipantID, "PENDING_WAITRESS", int32(100+i))
+	}
+	userID := createTableTestUser(t, ctx, db, "WAITER")
+	principal := auth.Principal{ID: userID, Role: auth.RoleWaiter}
+	type result struct {
+		count int
+		err   error
+	}
+	start := make(chan struct{})
+	results := make(chan result, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			<-start
+			count, err := service.TransitionAccountOrders(ctx, table.ID, orderdomain.StatusSentToKitchen, principal)
+			results <- result{count: count, err: err}
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first.err != nil || second.err != nil || first.count+second.count != 3 {
+		t.Fatalf("concurrent batch results = (%d, %v), (%d, %v); want one complete batch of 3 and one empty batch", first.count, first.err, second.count, second.err)
+	}
+	var pending, sent int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE "status" = 'PENDING_WAITRESS'), count(*) FILTER (WHERE "status" = 'SENT_TO_KITCHEN') FROM "Order" WHERE "accountId" = (SELECT "id" FROM "TableAccount" WHERE "tableId" = $1 AND "status" = 'OPEN')`, table.ID).Scan(&pending, &sent); err != nil {
+		t.Fatalf("count statuses after concurrent batches: %v", err)
+	}
+	if pending != 0 || sent != 3 {
+		t.Fatalf("statuses after concurrent batches = pending %d, sent %d; want 0, 3", pending, sent)
+	}
+}
+
+func TestBatchTransitionAccountOrdersRollsBackOnIntermediateDatabaseFailureOnPostgres(t *testing.T) {
+	db := openTablesTestDatabase(t)
+	ctx := context.Background()
+	service := NewService(db)
+	table, err := service.Create(ctx, "Atomic batch")
+	if err != nil {
+		t.Fatalf("Create(table): %v", err)
+	}
+	t.Cleanup(func() { cleanupVisitTestData(t, db, table.ID) })
+	participant, err := service.Join(ctx, table.Token, "Alice")
+	if err != nil {
+		t.Fatalf("Join(): %v", err)
+	}
+	first := insertTableTestOrder(t, ctx, db, table.ID, participant.SessionID, participant.ParticipantID, "PENDING_WAITRESS", 300)
+	second := insertTableTestOrder(t, ctx, db, table.ID, participant.SessionID, participant.ParticipantID, "PENDING_WAITRESS", 400)
+	userID := createTableTestUser(t, ctx, db, "WAITER")
+	principal := auth.Principal{ID: userID, Role: auth.RoleWaiter}
+
+	functionName := fmt.Sprintf("test_fail_order_batch_%d", time.Now().UnixNano())
+	triggerName := functionName + "_trigger"
+	if _, err := db.ExecContext(ctx, fmt.Sprintf(`CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW."id" = '%s'::uuid THEN RAISE EXCEPTION 'injected batch failure'; END IF; RETURN NEW; END $$`, functionName, second)); err != nil {
+		t.Fatalf("create batch failure function: %v", err)
+	}
+	t.Cleanup(func() { _, _ = db.ExecContext(ctx, `DROP FUNCTION IF EXISTS `+functionName+`() CASCADE`) })
+	if _, err := db.ExecContext(ctx, fmt.Sprintf(`CREATE TRIGGER %s BEFORE UPDATE ON "Order" FOR EACH ROW EXECUTE FUNCTION %s()`, triggerName, functionName)); err != nil {
+		t.Fatalf("create batch failure trigger: %v", err)
+	}
+	if _, err := service.TransitionAccountOrders(ctx, table.ID, orderdomain.StatusSentToKitchen, principal); err == nil {
+		t.Fatal("TransitionAccountOrders() error = nil, want injected second-row update failure")
+	}
+	var firstStatus, secondStatus string
+	if err := db.QueryRowContext(ctx, `SELECT "status" FROM "Order" WHERE "id" = $1`, first).Scan(&firstStatus); err != nil {
+		t.Fatalf("read first order: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT "status" FROM "Order" WHERE "id" = $1`, second).Scan(&secondStatus); err != nil {
+		t.Fatalf("read second order: %v", err)
+	}
+	if firstStatus != "PENDING_WAITRESS" || secondStatus != "PENDING_WAITRESS" {
+		t.Fatalf("statuses after failed batch = %s, %s; want both orders unchanged", firstStatus, secondStatus)
+	}
+}
+
+func insertTableTestOrder(t *testing.T, ctx context.Context, db *sql.DB, tableID, sessionID, participantID, status string, total int32) string {
+	t.Helper()
+	var id string
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO "Order" ("tableId", "accountId", "sessionId", "participantId", "customerName", "status", "subtotalCents", "totalCents", "trackingTokenHash")
+		SELECT $1, a."id", $2, $3, 'Alice', $4, $5, $5, $6
+		FROM "TableAccount" a WHERE a."tableId" = $1 AND a."status" = 'OPEN'
+		RETURNING "id"::text`, tableID, sessionID, participantID, status, total, tokens.Hash(fmt.Sprintf("tracking-%d-%d", time.Now().UnixNano(), total))).Scan(&id); err != nil {
+		t.Fatalf("insert table order: %v", err)
+	}
+	return id
+}
+
+func createTableTestUser(t *testing.T, ctx context.Context, db *sql.DB, role string) string {
+	t.Helper()
+	var id string
+	if err := db.QueryRowContext(ctx, `INSERT INTO "User" ("name", "email", "passwordHash", "role") VALUES ('Table test user', $1, 'unused-test-hash', $2) RETURNING "id"::text`, fmt.Sprintf("tables-%s-%d@example.test", strings.ToLower(role), time.Now().UnixNano()), role).Scan(&id); err != nil {
+		t.Fatalf("insert table test user: %v", err)
+	}
+	t.Cleanup(func() { _, _ = db.ExecContext(ctx, `DELETE FROM "User" WHERE "id" = $1`, id) })
+	return id
 }
 
 func cleanupVisitTestData(t *testing.T, db *sql.DB, tableID string) {

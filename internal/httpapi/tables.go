@@ -27,6 +27,8 @@ type TablesService interface {
 	RemoveItem(context.Context, string, string, int, string) (int, error)
 	Leave(context.Context, string, string, int) (int, error)
 	SendOrder(context.Context, string, string, int) (tables.SentOrder, error)
+	TableOrders(context.Context, string) ([]orderdomain.Order, error)
+	TransitionAccountOrders(context.Context, string, orderdomain.Status, auth.Principal) (int, error)
 }
 
 type tablesHandler struct {
@@ -35,7 +37,7 @@ type tablesHandler struct {
 }
 
 func (h *tablesHandler) register(mux *http.ServeMux) {
-	mux.Handle("GET /tables/resolve/{token}", endpoint(h.resolve))
+	mux.Handle("GET /tables/{first}/{second}", endpoint(h.readTableRoute))
 	mux.Handle("GET /tables", h.managerOnly(endpoint(h.list)))
 	mux.Handle("POST /tables", h.managerOnly(endpoint(h.create)))
 	mux.Handle("PATCH /tables/{id}/deactivate", h.managerOnly(endpoint(h.deactivate)))
@@ -49,6 +51,71 @@ func (h *tablesHandler) register(mux *http.ServeMux) {
 	mux.Handle("POST /table-order-sessions/{sessionId}/leave", endpoint(h.leave))
 	mux.Handle("POST /table-order-sessions/{sessionId}/orders", endpoint(h.sendOrder))
 	mux.Handle("POST /table-order-sessions/{sessionId}/confirm", endpoint(h.confirmOrder))
+	operational := []auth.Role{auth.RoleOwner, auth.RoleManager, auth.RoleWaiter}
+	mux.Handle("POST /tables/{tableId}/orders/send-to-kitchen", h.operationalOnly(operational, endpoint(h.sendTableOrdersToKitchen)))
+	mux.Handle("POST /tables/{tableId}/orders/cancel", h.operationalOnly(operational, endpoint(h.cancelTableOrders)))
+}
+
+func (h *tablesHandler) readTableRoute(w http.ResponseWriter, r *http.Request) error {
+	first, second := r.PathValue("first"), r.PathValue("second")
+	if first == "resolve" {
+		r.SetPathValue("token", second)
+		return h.resolve(w, r)
+	}
+	if second == "orders" {
+		r.SetPathValue("tableId", first)
+		h.operationalOnly([]auth.Role{auth.RoleOwner, auth.RoleManager, auth.RoleWaiter}, endpoint(h.tableOrders)).ServeHTTP(w, r)
+		return nil
+	}
+	return &APIError{StatusCode: http.StatusNotFound, Message: "Cannot find route", ErrorName: "Not Found"}
+}
+
+func (h *tablesHandler) operationalOnly(roles []auth.Role, next http.Handler) http.Handler {
+	if h.auth == nil {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeAPIError(w, authError(auth.ErrUnauthorized))
+		})
+	}
+	middleware := &authHandler{service: h.auth}
+	return middleware.authenticated(middleware.requireRoles(roles, next))
+}
+
+func (h *tablesHandler) tableOrders(w http.ResponseWriter, r *http.Request) error {
+	tableID := r.PathValue("tableId")
+	if !uuidPattern.MatchString(tableID) {
+		return badRequest("Invalid table id")
+	}
+	result, err := h.service.TableOrders(r.Context(), tableID)
+	if err != nil {
+		return tableError(err)
+	}
+	return writeJSON(w, http.StatusOK, result)
+}
+
+func (h *tablesHandler) sendTableOrdersToKitchen(w http.ResponseWriter, r *http.Request) error {
+	return h.transitionTableOrders(w, r, orderdomain.StatusSentToKitchen)
+}
+
+func (h *tablesHandler) cancelTableOrders(w http.ResponseWriter, r *http.Request) error {
+	return h.transitionTableOrders(w, r, orderdomain.StatusCancelled)
+}
+
+func (h *tablesHandler) transitionTableOrders(w http.ResponseWriter, r *http.Request, target orderdomain.Status) error {
+	tableID := r.PathValue("tableId")
+	if !uuidPattern.MatchString(tableID) {
+		return badRequest("Invalid table id")
+	}
+	principal, ok := r.Context().Value(principalContextKey{}).(auth.Principal)
+	if !ok {
+		return authError(auth.ErrUnauthorized)
+	}
+	count, err := h.service.TransitionAccountOrders(r.Context(), tableID, target, principal)
+	if err != nil {
+		return tableError(err)
+	}
+	return writeJSON(w, http.StatusOK, struct {
+		AffectedCount int `json:"affectedCount"`
+	}{AffectedCount: count})
 }
 
 func (h *tablesHandler) sendOrder(w http.ResponseWriter, r *http.Request) error {
@@ -364,6 +431,10 @@ func tableError(err error) error {
 		return &APIError{StatusCode: http.StatusConflict, Message: "Participant basket is empty", ErrorName: "Conflict", Code: "EMPTY_BASKET"}
 	case errors.Is(err, tables.ErrRevisionConflict):
 		return &APIError{StatusCode: http.StatusConflict, Message: "Table session revision is stale", ErrorName: "Conflict", Code: "SESSION_REVISION_CONFLICT"}
+	case errors.Is(err, tables.ErrBatchConflict):
+		return &APIError{StatusCode: http.StatusConflict, Message: "Table order batch conflicted", ErrorName: "Conflict", Code: "TABLE_ORDER_BATCH_CONFLICT"}
+	case errors.Is(err, tables.ErrForbidden):
+		return authError(auth.ErrForbidden)
 	case errors.Is(err, tables.ErrUnavailableProduct):
 		return &APIError{StatusCode: http.StatusConflict, Message: "Product is unavailable", ErrorName: "Conflict", Code: "PRODUCT_UNAVAILABLE"}
 	case errors.Is(err, orderdomain.ErrInvalidInput):

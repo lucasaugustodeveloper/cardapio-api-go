@@ -29,6 +29,11 @@ type stubTablesService struct {
 	sentOrder        tables.SentOrder
 	sendCalls        int
 	sendToken        string
+	tableOrders      []orderdomain.Order
+	tableOrdersCalls int
+	batchCount       int
+	batchCalls       int
+	batchTarget      orderdomain.Status
 }
 
 func (s *stubTablesService) Resolve(context.Context, string) (tables.Table, error) {
@@ -82,6 +87,15 @@ func (s *stubTablesService) SendOrder(_ context.Context, _, token string, revisi
 	s.sentOrder.Revision = revision + 1
 	return s.sentOrder, s.mutationErr
 }
+func (s *stubTablesService) TableOrders(context.Context, string) ([]orderdomain.Order, error) {
+	s.tableOrdersCalls++
+	return s.tableOrders, nil
+}
+func (s *stubTablesService) TransitionAccountOrders(_ context.Context, _ string, target orderdomain.Status, _ auth.Principal) (int, error) {
+	s.batchCalls++
+	s.batchTarget = target
+	return s.batchCount, nil
+}
 
 func TestResolveTableQRIsPublicAndReturnsOnlyLabel(t *testing.T) {
 	service := &stubTablesService{resolve: tables.Table{ID: "hidden-id", Label: "Pátio", Active: true}}
@@ -107,6 +121,60 @@ func TestTableAdministrationRequiresOwnerOrManager(t *testing.T) {
 				}
 			} else if response.Code != http.StatusForbidden {
 				t.Fatalf("role %s status=%d body=%s; want 403", role, response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
+func TestTableOrderOperationsAllowWaiterAndDenyKitchen(t *testing.T) {
+	const tableID = "00000000-0000-4000-8000-000000000001"
+	for _, test := range []struct {
+		method string
+		path   string
+	}{
+		{method: http.MethodGet, path: "/tables/" + tableID + "/orders"},
+		{method: http.MethodPost, path: "/tables/" + tableID + "/orders/send-to-kitchen"},
+		{method: http.MethodPost, path: "/tables/" + tableID + "/orders/cancel"},
+	} {
+		t.Run(test.method+" "+test.path, func(t *testing.T) {
+			for _, role := range []auth.Role{auth.RoleOwner, auth.RoleManager, auth.RoleWaiter, auth.RoleKitchen} {
+				service := &stubTablesService{
+					batchCount:  2,
+					tableOrders: []orderdomain.Order{{ID: "order-id", CustomerName: "Alice", Status: orderdomain.StatusPendingWaitress, SubtotalCents: 300, TotalCents: 300}},
+				}
+				identity := &stubAuthService{principal: auth.Principal{ID: "user-1", Role: role}}
+				request := httptest.NewRequest(test.method, test.path, nil)
+				request.Header.Set("Authorization", "Bearer valid")
+				response := httptest.NewRecorder()
+				NewRouterWithTables(nil, "test", "strict", identity, service).ServeHTTP(response, request)
+				allowed := role == auth.RoleOwner || role == auth.RoleManager || role == auth.RoleWaiter
+				if allowed && response.Code != http.StatusOK {
+					t.Errorf("role %s status=%d body=%s; want 200", role, response.Code, response.Body.String())
+				}
+				if !allowed && response.Code != http.StatusForbidden {
+					t.Errorf("role %s status=%d body=%s; want 403", role, response.Code, response.Body.String())
+				}
+				if allowed && test.method == http.MethodPost && (service.batchCalls != 1 || !strings.Contains(response.Body.String(), `"affectedCount":2`)) {
+					t.Errorf("batch response calls=%d body=%s; want affectedCount 2", service.batchCalls, response.Body.String())
+				}
+				if allowed && test.method == http.MethodPost {
+					wantTarget := orderdomain.StatusCancelled
+					if strings.HasSuffix(test.path, "/send-to-kitchen") {
+						wantTarget = orderdomain.StatusSentToKitchen
+					}
+					if service.batchTarget != wantTarget {
+						t.Errorf("batch target = %s, want %s", service.batchTarget, wantTarget)
+					}
+				}
+				if allowed && test.method == http.MethodGet && service.tableOrdersCalls != 1 {
+					t.Errorf("TableOrders() calls=%d, want 1", service.tableOrdersCalls)
+				}
+				if allowed && test.method == http.MethodGet && !strings.Contains(response.Body.String(), `"totalCents":300`) {
+					t.Errorf("GET table orders body=%s; want standard order totals", response.Body.String())
+				}
+				if !allowed && (service.batchCalls != 0 || service.tableOrdersCalls != 0) {
+					t.Errorf("forbidden request reached service: batch=%d list=%d", service.batchCalls, service.tableOrdersCalls)
+				}
 			}
 		})
 	}
