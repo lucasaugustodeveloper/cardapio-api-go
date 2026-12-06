@@ -16,6 +16,7 @@ import (
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/config"
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/httpapi"
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/menu"
+	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/orders"
 	"github.com/lucasaugustodeveloper/cardapio-api-go/internal/postgres"
 	serverruntime "github.com/lucasaugustodeveloper/cardapio-api-go/internal/runtime"
 	"github.com/lucasaugustodeveloper/cardapio-api-go/migrations"
@@ -47,7 +48,7 @@ func main() {
 	defer stop()
 	server := &http.Server{
 		Addr:    fmt.Sprintf("0.0.0.0:%d", cfg.Port),
-		Handler: postgres.ScopeMiddleware(db)(httpapi.NewRouterWithCatalog(cfg.CORSOrigins, cfg.Environment, cfg.AuthCookieSameSite, auth.NewService(db, []byte(cfg.JWTSecret), nil), menu.NewService(db))),
+		Handler: postgres.ScopeMiddleware(db)(httpapi.NewRouterWithCatalogAndOrders(cfg.CORSOrigins, cfg.Environment, cfg.AuthCookieSameSite, auth.NewService(db, []byte(cfg.JWTSecret), nil), menu.NewService(db), orders.NewService(db))),
 	}
 	if err := serverruntime.RunHTTPServer(ctx, server, db); err != nil {
 		log.Fatal(err)

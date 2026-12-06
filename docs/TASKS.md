@@ -29,11 +29,11 @@ Estado em 6 de dezembro de 2026. A documentação de planejamento, F0, F1 e iden
 - [x] Implementar escrita administrativa, conversão monetária, disponibilidade e remoção lógica. Evidência: [serviço de catálogo](../internal/menu/service.go) e [rotas HTTP](../internal/httpapi/menu.go).
 - [x] Implementar leitura de categorias e produtos, filtros e metadados de paginação. Verificar visibilidade por perfil. Evidência: [serviço de catálogo](../internal/menu/service.go), [testes HTTP](../internal/httpapi/router_test.go) e [OpenAPI](../internal/httpapi/openapi.go).
 
-## F4 — Pedidos
+## F4 — Pedidos (FASE 5 do roadmap)
 
-- [ ] F4.1 Migrar pedidos e itens. Implementar criação pública, snapshots e tracking. Testar limites, produtos removidos e alteração posterior de preço.
-- [ ] F4.2 Implementar fila, detalhe e transições individuais condicionais. Verificar permissões, horários e conflitos concorrentes.
-- [ ] F4.3 Implementar dois resumos e testar janela de São Paulo, fila global, cancelados, médias e contagem por garçom.
+- [x] F4.1 Migrar pedidos e itens. Implementar criação pública, snapshots e tracking. Testar limites, produtos removidos e alteração posterior de preço. Evidência: [serviço e regras](../internal/orders/service.go), [testes de domínio e integração](../internal/orders/service_integration_test.go).
+- [x] F4.2 Implementar fila, detalhe e transições individuais condicionais. Verificar permissões, horários e conflitos concorrentes. Evidência: [rotas](../internal/httpapi/orders.go), [serviço](../internal/orders/service.go) e [testes](../internal/orders/service_integration_test.go).
+- [x] F4.3 Implementar dois resumos e testar janela de São Paulo, fila global, cancelados, médias e contagem por garçom. Evidência: [períodos e resumos](../internal/orders/period.go), [testes de período](../internal/orders/period_test.go) e [integração](../internal/orders/service_integration_test.go).
 
 ## F5 — Visitas
 

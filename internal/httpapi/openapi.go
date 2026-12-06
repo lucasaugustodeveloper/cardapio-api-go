@@ -14,7 +14,8 @@ const openAPIDocument = `{
   "tags": [
     {"name": "auth", "description": "Authentication and team access"},
     {"name": "categories", "description": "Menu categories"},
-    {"name": "products", "description": "Menu products"}
+    {"name": "products", "description": "Menu products"},
+    {"name": "orders", "description": "Order creation, tracking and operations"}
   ],
   "paths": {
     "/auth/login": {
@@ -96,6 +97,32 @@ const openAPIDocument = `{
       "put": {"tags": ["products"], "operationId": "updateProduct", "security": [{"BearerAuth": []}], "responses": {"200": {"description": "Updated"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "Not found"}, "422": {"$ref": "#/components/responses/UnprocessableEntity"}}},
       "delete": {"tags": ["products"], "operationId": "deleteProduct", "security": [{"BearerAuth": []}], "responses": {"204": {"description": "Soft deleted"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "Not found"}}}
     },
+    "/orders": {
+      "get": {"tags": ["orders"], "operationId": "listOrders", "security": [{"BearerAuth": []}], "responses": {"200": {"description": "Operational queue visible to the authenticated profile"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}}},
+      "post": {"tags": ["orders"], "operationId": "createOrder", "summary": "Create a public standalone order", "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CreateOrder"}}}}, "responses": {"201": {"description": "Created with one-time tracking token", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CreatedOrder"}}}}, "400": {"$ref": "#/components/responses/BadRequest"}, "409": {"$ref": "#/components/responses/Conflict"}, "422": {"$ref": "#/components/responses/UnprocessableEntity"}}}
+    },
+    "/orders/summary": {
+      "get": {"tags": ["orders"], "operationId": "getOrdersSummary", "security": [{"BearerAuth": []}], "parameters": [{"name": "from", "in": "query", "schema": {"type": "string", "format": "date-time"}}, {"name": "to", "in": "query", "schema": {"type": "string", "format": "date-time"}}], "responses": {"200": {"description": "Global queue counts and period metrics", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OrdersSummary"}}}}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}}}
+    },
+    "/orders/approvals/summary": {
+      "get": {"tags": ["orders"], "operationId": "getOrderApprovalsSummary", "security": [{"BearerAuth": []}], "parameters": [{"name": "from", "in": "query", "schema": {"type": "string", "format": "date-time"}}, {"name": "to", "in": "query", "schema": {"type": "string", "format": "date-time"}}], "responses": {"200": {"description": "Approval counts grouped by WAITER", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApprovalsSummary"}}}}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}}}
+    },
+    "/orders/{id}": {
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+      "get": {"tags": ["orders"], "operationId": "getOrder", "security": [{"BearerAuth": []}], "responses": {"200": {"description": "Order detail visible to the authenticated profile", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Order"}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "404": {"description": "Not found"}}}
+    },
+    "/orders/{id}/tracking": {
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+      "get": {"tags": ["orders"], "operationId": "trackOrder", "parameters": [{"name": "X-Order-Tracking-Token", "in": "header", "required": true, "schema": {"type": "string"}}], "responses": {"200": {"description": "Order tracking details", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Order"}}}}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}}}
+    },
+    "/orders/{id}/participant-cancellation": {
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+      "post": {"tags": ["orders"], "operationId": "cancelOrderByParticipant", "parameters": [{"name": "X-Table-Participant-Token", "in": "header", "required": true, "schema": {"type": "string"}}], "responses": {"200": {"description": "Order cancelled before preparation starts", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Order"}}}}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Conflict"}}}
+    },
+    "/orders/{id}/status": {
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+      "patch": {"tags": ["orders"], "operationId": "transitionOrder", "security": [{"BearerAuth": []}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OrderStatusUpdate"}}}}, "responses": {"200": {"description": "Order status changed"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "Order not found"}, "409": {"$ref": "#/components/responses/Conflict"}}}
+    },
     "/": {
       "get": {
         "tags": ["auth"],
@@ -126,6 +153,15 @@ const openAPIDocument = `{
       "CategorySummary": {"type": "object", "required": ["id", "name"], "properties": {"id": {"type": "string", "format": "uuid"}, "name": {"type": "string"}}},
       "ProductPage": {"type": "object", "required": ["items", "meta"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/Product"}}, "meta": {"$ref": "#/components/schemas/PageMeta"}}},
       "PageMeta": {"type": "object", "required": ["page", "limit", "totalItems", "hasNextPage"], "properties": {"page": {"type": "integer"}, "limit": {"type": "integer"}, "totalItems": {"type": "integer"}, "hasNextPage": {"type": "boolean"}}},
+      "CreateOrder": {"type": "object", "required": ["customerName", "items"], "properties": {"customerName": {"type": "string", "minLength": 1, "maxLength": 120}, "items": {"type": "array", "minItems": 1, "maxItems": 50, "items": {"$ref": "#/components/schemas/CreateOrderItem"}}}},
+      "CreateOrderItem": {"type": "object", "required": ["productId", "quantity"], "properties": {"productId": {"type": "string", "format": "uuid"}, "quantity": {"type": "integer", "minimum": 1, "maximum": 99}}},
+      "OrderStatusUpdate": {"type": "object", "required": ["status"], "properties": {"status": {"type": "string", "enum": ["SENT_TO_KITCHEN", "PREPARING", "READY", "DELIVERED", "CANCELLED"]}}},
+      "CreatedOrder": {"allOf": [{"$ref": "#/components/schemas/Order"}, {"type": "object", "required": ["trackingToken"], "properties": {"trackingToken": {"type": "string"}}}]},
+      "Order": {"type": "object", "required": ["id", "status", "subtotalCents", "totalCents", "createdAt", "updatedAt", "items"], "properties": {"id": {"type": "string", "format": "uuid"}, "customerName": {"type": "string", "maxLength": 120}, "status": {"type": "string", "enum": ["PENDING_WAITRESS", "SENT_TO_KITCHEN", "PREPARING", "READY", "DELIVERED", "CANCELLED"]}, "subtotalCents": {"type": "integer", "minimum": 0, "maximum": 2147483647}, "totalCents": {"type": "integer", "minimum": 0, "maximum": 2147483647}, "createdAt": {"type": "string", "format": "date-time"}, "updatedAt": {"type": "string", "format": "date-time"}, "items": {"type": "array", "items": {"$ref": "#/components/schemas/OrderItem"}}}},
+      "OrderItem": {"type": "object", "required": ["id", "productId", "productName", "unitPriceCents", "quantity", "lineTotalCents"], "properties": {"id": {"type": "string", "format": "uuid"}, "productId": {"type": "string", "format": "uuid"}, "productName": {"type": "string"}, "unitPriceCents": {"type": "integer", "minimum": 1, "maximum": 2147483647}, "quantity": {"type": "integer", "minimum": 1, "maximum": 99}, "lineTotalCents": {"type": "integer", "minimum": 1, "maximum": 2147483647}}},
+      "OrdersSummary": {"type": "object", "required": ["from", "to", "totalOrders", "pendingApprovalCount", "waitingForPreparationCount", "preparingCount", "averageApprovalWaitMs", "averageKitchenQueueWaitMs", "averagePreparationDurationMs"], "properties": {"from": {"type": "string", "format": "date-time"}, "to": {"type": "string", "format": "date-time"}, "totalOrders": {"type": "integer"}, "pendingApprovalCount": {"type": "integer"}, "waitingForPreparationCount": {"type": "integer"}, "preparingCount": {"type": "integer"}, "averageApprovalWaitMs": {"type": "number", "nullable": true}, "averageKitchenQueueWaitMs": {"type": "number", "nullable": true}, "averagePreparationDurationMs": {"type": "number", "nullable": true}}},
+      "ApprovalsSummary": {"type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/WaiterApprovalCount"}}}},
+      "WaiterApprovalCount": {"type": "object", "required": ["waiterId", "waiterName", "approvalCount"], "properties": {"waiterId": {"type": "string", "format": "uuid"}, "waiterName": {"type": "string"}, "approvalCount": {"type": "integer"}}},
       "RootResponse": {
         "type": "object",
         "required": ["message", "version"],

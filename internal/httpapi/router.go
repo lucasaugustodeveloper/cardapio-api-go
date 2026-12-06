@@ -15,18 +15,26 @@ func NewRouterWithOrigins(origins []string) http.Handler {
 }
 
 func NewRouterWithConfig(origins []string, environment string) http.Handler {
-	return newRouter(origins, environment, "strict", nil, nil)
+	return newRouter(origins, environment, "strict", nil, nil, nil)
 }
 
 func NewRouterWithAuth(origins []string, environment, sameSite string, service AuthService) http.Handler {
-	return newRouter(origins, environment, sameSite, service, nil)
+	return newRouter(origins, environment, sameSite, service, nil, nil)
 }
 
 func NewRouterWithCatalog(origins []string, environment, sameSite string, authService AuthService, catalogService CatalogService) http.Handler {
-	return newRouter(origins, environment, sameSite, authService, catalogService)
+	return newRouter(origins, environment, sameSite, authService, catalogService, nil)
 }
 
-func newRouter(origins []string, environment, sameSite string, authService AuthService, catalogService CatalogService) http.Handler {
+func NewRouterWithOrders(origins []string, environment, sameSite string, orderService OrdersService) http.Handler {
+	return newRouter(origins, environment, sameSite, nil, nil, orderService)
+}
+
+func NewRouterWithCatalogAndOrders(origins []string, environment, sameSite string, authService AuthService, catalogService CatalogService, orderService OrdersService) http.Handler {
+	return newRouter(origins, environment, sameSite, authService, catalogService, orderService)
+}
+
+func newRouter(origins []string, environment, sameSite string, authService AuthService, catalogService CatalogService, orderService OrdersService) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -42,6 +50,9 @@ func newRouter(origins []string, environment, sameSite string, authService AuthS
 	}
 	if catalogService != nil {
 		(&menuHandler{catalog: catalogService, auth: authService}).register(mux)
+	}
+	if orderService != nil {
+		(&ordersHandler{service: orderService, auth: authService}).register(mux)
 	}
 	mux.Handle("/", endpoint(func(w http.ResponseWriter, _ *http.Request) error {
 		return &APIError{StatusCode: http.StatusNotFound, Message: "Cannot find route", ErrorName: "Not Found"}

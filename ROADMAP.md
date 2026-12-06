@@ -116,35 +116,35 @@ Cada caixa representa um resultado independente. Uma tarefa só deve ser marcada
 
 ## Fase 5 — Pedido avulso e ciclo operacional
 
-- [ ] Validar nome de cliente do pedido avulso (1–120 caracteres). **Aceite:** limites inclusivos e inválidos retornam 400.
-- [ ] Validar itens do pedido avulso (1–50). **Aceite:** vazio ou excesso é rejeitado.
-- [ ] Validar quantidade por item (1–99). **Aceite:** zero, negativo e excesso são rejeitados.
-- [ ] Implementar cálculo do pedido a partir dos preços atuais em uma leitura consistente. **Aceite:** subtotal/total em centavos sem overflow.
-- [ ] Criar snapshots de nome e preço para cada OrderItem. **Aceite:** edição posterior do produto não altera pedido existente.
-- [ ] Implementar `POST /orders`. **Aceite:** público, cria status `PENDING_WAITRESS` e retorna token tracking uma única vez.
-- [ ] Persistir hash do tracking token. **Aceite:** banco não contém token em claro.
-- [ ] Implementar `GET /orders/:id/tracking`. **Aceite:** exige `X-Order-Tracking-Token`; ID isolado não autoriza.
-- [ ] Implementar visibilidade de `GET /orders` para WAITER. **Aceite:** retorna somente pendentes conforme contrato.
-- [ ] Implementar visibilidade de `GET /orders` para KITCHEN. **Aceite:** retorna enviados/preparando.
-- [ ] Implementar visibilidade de `GET /orders` para OWNER/MANAGER. **Aceite:** retorna todos conforme filtros definidos.
-- [ ] Implementar `GET /orders/:id` com a mesma matriz de perfis. **Aceite:** pedido fora da visão do perfil não vaza dados.
-- [ ] Implementar transição PENDING_WAITRESS → SENT_TO_KITCHEN. **Aceite:** OWNER/MANAGER/WAITER autorizados; grava aprovador/perfil/horário.
-- [ ] Implementar transição SENT_TO_KITCHEN → PREPARING. **Aceite:** OWNER/MANAGER/KITCHEN autorizados; grava início do preparo.
-- [ ] Implementar transição PREPARING → READY. **Aceite:** OWNER/MANAGER/KITCHEN autorizados; grava conclusão de preparo.
-- [ ] Implementar transição READY → DELIVERED. **Aceite:** somente WAITER autorizado.
-- [ ] Implementar cancelamento de PENDING_WAITRESS. **Aceite:** OWNER/MANAGER/WAITER ou participante dono conforme origem.
-- [ ] Implementar cancelamento de SENT_TO_KITCHEN. **Aceite:** OWNER/MANAGER/WAITER ou participante dono conforme origem.
-- [ ] Rejeitar transição de estados terminais. **Aceite:** DELIVERED/CANCELLED não podem mudar.
-- [ ] Fazer atualização condicional pelo estado atual. **Aceite:** atualização concorrente perdedora recebe 409 e não duplica timestamps.
-- [ ] Implementar `PATCH /orders/:id/status`. **Aceite:** valida destino e autorização em uma operação coerente.
-- [ ] Implementar `GET /orders/summary` com período padrão do dia em `America/Sao_Paulo`. **Aceite:** período e fila seguem definições do contrato.
-- [ ] Implementar parsing do par `from`/`to`. **Aceite:** ambos são exigidos juntos, ISO 8601 com fuso; `from` inclusivo, `to` exclusivo.
-- [ ] Calcular `totalOrders` incluindo cancelados criados no período. **Aceite:** métrica confere com dados controlados.
-- [ ] Calcular filas globais não filtradas pelo período. **Aceite:** contadores pendente/aprovação, aguardando cozinha e preparando ignoram filtro temporal.
-- [ ] Calcular tempos médios de aprovação, fila e preparo em milissegundos. **Aceite:** média sem amostras é null.
-- [ ] Implementar `GET /orders/approvals/summary`. **Aceite:** OWNER/MANAGER veem contagem por garçom e filtros opcionais válidos.
-- [ ] Testar todas as transições e permissões. **Aceite:** matriz de estados/perfis coberta.
-- [ ] Testar métricas de período, fuso, exclusividade do limite superior e valores nulos. **Aceite:** agregações conferidas contra dataset determinístico.
+- [x] Validar nome de cliente do pedido avulso (1–120 caracteres). **Aceite:** limites inclusivos e inválidos retornam 400. Evidência: `internal/orders/domain_test.go`, `internal/httpapi/orders_test.go`.
+- [x] Validar itens do pedido avulso (1–50). **Aceite:** vazio ou excesso é rejeitado. Evidência: `internal/orders/domain_test.go`.
+- [x] Validar quantidade por item (1–99). **Aceite:** zero, negativo e excesso são rejeitados. Evidência: `internal/orders/domain_test.go`.
+- [x] Implementar cálculo do pedido a partir dos preços atuais em uma leitura consistente. **Aceite:** subtotal/total em centavos sem overflow. Evidência: `internal/orders/service.go` e `internal/orders/domain_test.go`.
+- [x] Criar snapshots de nome e preço para cada OrderItem. **Aceite:** edição posterior do produto não altera pedido existente. Evidência: `internal/orders/service_integration_test.go`.
+- [x] Implementar `POST /orders`. **Aceite:** público, cria status `PENDING_WAITRESS` e retorna token tracking uma única vez. Evidência: `internal/httpapi/orders_test.go`.
+- [x] Persistir hash do tracking token. **Aceite:** banco não contém token em claro. Evidência: `internal/orders/service_integration_test.go`.
+- [x] Implementar `GET /orders/:id/tracking`. **Aceite:** exige `X-Order-Tracking-Token`; ID isolado não autoriza. Evidência: `internal/httpapi/orders_test.go` e `internal/orders/service_integration_test.go`.
+- [x] Implementar visibilidade de `GET /orders` para WAITER. **Aceite:** retorna somente pendentes conforme contrato. Evidência: `internal/orders/service_integration_test.go`.
+- [x] Implementar visibilidade de `GET /orders` para KITCHEN. **Aceite:** retorna enviados/preparando. Evidência: `internal/orders/service_integration_test.go`.
+- [x] Implementar visibilidade de `GET /orders` para OWNER/MANAGER. **Aceite:** retorna todos conforme filtros definidos. Evidência: `internal/orders/service_integration_test.go`.
+- [x] Implementar `GET /orders/:id` com a mesma matriz de perfis. **Aceite:** pedido fora da visão do perfil não vaza dados. Evidência: `internal/orders/service_integration_test.go`.
+- [x] Implementar transição PENDING_WAITRESS → SENT_TO_KITCHEN. **Aceite:** OWNER/MANAGER/WAITER autorizados; grava aprovador/perfil/horário. Evidência: `internal/orders/service.go` e `internal/orders/service_integration_test.go`.
+- [x] Implementar transição SENT_TO_KITCHEN → PREPARING. **Aceite:** OWNER/MANAGER/KITCHEN autorizados; grava início do preparo. Evidência: `internal/orders/service_integration_test.go`.
+- [x] Implementar transição PREPARING → READY. **Aceite:** OWNER/MANAGER/KITCHEN autorizados; grava conclusão de preparo. Evidência: `internal/orders/service_integration_test.go`.
+- [x] Implementar transição READY → DELIVERED. **Aceite:** somente WAITER autorizado. Evidência: `internal/orders/domain_test.go` e `internal/orders/service_integration_test.go`.
+- [x] Implementar cancelamento de PENDING_WAITRESS. **Aceite:** OWNER/MANAGER/WAITER ou participante dono conforme origem. Evidência: `internal/orders/service.go` e `internal/orders/service_integration_test.go`.
+- [x] Implementar cancelamento de SENT_TO_KITCHEN. **Aceite:** OWNER/MANAGER/WAITER ou participante dono conforme origem. Evidência: `internal/orders/service_integration_test.go`.
+- [x] Rejeitar transição de estados terminais. **Aceite:** DELIVERED/CANCELLED não podem mudar. Evidência: `internal/orders/domain_test.go` e `internal/orders/service_integration_test.go`.
+- [x] Fazer atualização condicional pelo estado atual. **Aceite:** atualização concorrente perdedora recebe 409 e não duplica timestamps. Evidência: `internal/orders/service_integration_test.go`.
+- [x] Implementar `PATCH /orders/:id/status`. **Aceite:** valida destino e autorização em uma operação coerente. Evidência: `internal/httpapi/orders.go` e `internal/httpapi/orders_test.go`.
+- [x] Implementar `GET /orders/summary` com período padrão do dia em `America/Sao_Paulo`. **Aceite:** período e fila seguem definições do contrato. Evidência: `internal/orders/period_test.go` e `internal/orders/service.go`.
+- [x] Implementar parsing do par `from`/`to`. **Aceite:** ambos são exigidos juntos, ISO 8601 com fuso; `from` inclusivo, `to` exclusivo. Evidência: `internal/orders/period_test.go` e `internal/orders/service_integration_test.go`.
+- [x] Calcular `totalOrders` incluindo cancelados criados no período. **Aceite:** métrica confere com dados controlados. Evidência: `internal/orders/service_integration_test.go`.
+- [x] Calcular filas globais não filtradas pelo período. **Aceite:** contadores pendente/aprovação, aguardando cozinha e preparando ignoram filtro temporal. Evidência: `internal/orders/service_integration_test.go`.
+- [x] Calcular tempos médios de aprovação, fila e preparo em milissegundos. **Aceite:** média sem amostras é null. Evidência: `internal/orders/service_integration_test.go`.
+- [x] Implementar `GET /orders/approvals/summary`. **Aceite:** OWNER/MANAGER veem contagem por garçom e filtros opcionais válidos. Evidência: `internal/orders/service.go` e `internal/httpapi/orders_test.go`.
+- [x] Testar todas as transições e permissões. **Aceite:** matriz de estados/perfis coberta. Evidência: `internal/orders/domain_test.go` e `internal/orders/service_integration_test.go`.
+- [x] Testar métricas de período, fuso, exclusividade do limite superior e valores nulos. **Aceite:** agregações conferidas contra dataset determinístico. Evidência: `internal/orders/period_test.go` e `internal/orders/service_integration_test.go`.
 
 ## Fase 6 — Mesas, tokens QR e sessão
 
