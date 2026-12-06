@@ -11,9 +11,15 @@ const openAPIDocument = `{
     "version": "0.1.0",
     "description": "HTTP API contract. Routes are published without an /api prefix."
   },
+  "tags": [
+    {"name": "auth", "description": "Authentication and team access"},
+    {"name": "categories", "description": "Menu categories"},
+    {"name": "products", "description": "Menu products"}
+  ],
   "paths": {
     "/auth/login": {
       "post": {
+        "tags": ["auth"],
         "operationId": "login",
         "summary": "Exchange credentials for an access token",
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["email", "password"], "properties": {"email": {"type": "string", "format": "email"}, "password": {"type": "string", "minLength": 12, "maxLength": 128}}}}}},
@@ -22,6 +28,7 @@ const openAPIDocument = `{
     },
     "/auth/refresh": {
       "post": {
+        "tags": ["auth"],
         "operationId": "refresh",
         "summary": "Rotate the refresh token",
         "security": [{"RefreshCookie": []}],
@@ -31,6 +38,7 @@ const openAPIDocument = `{
     },
     "/auth/logout": {
       "post": {
+        "tags": ["auth"],
         "operationId": "logout",
         "summary": "Revoke the refresh session",
         "parameters": [{"name": "Origin", "in": "header", "required": true, "schema": {"type": "string"}}],
@@ -39,6 +47,7 @@ const openAPIDocument = `{
     },
     "/team-members": {
       "get": {
+        "tags": ["auth"],
         "operationId": "listTeamMembers",
         "security": [{"BearerAuth": []}],
         "responses": {
@@ -48,6 +57,7 @@ const openAPIDocument = `{
         }
       },
       "post": {
+        "tags": ["auth"],
         "operationId": "createTeamMember",
         "security": [{"BearerAuth": []}],
         "requestBody": {
@@ -67,27 +77,28 @@ const openAPIDocument = `{
       }
     },
     "/categories": {
-      "get": {"operationId": "listCategories", "responses": {"200": {"description": "Categories"}}},
-      "post": {"operationId": "createCategory", "security": [{"BearerAuth": []}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CategoryInput"}}}}, "responses": {"201": {"description": "Created"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}}}
+      "get": {"tags": ["categories"], "operationId": "listCategories", "responses": {"200": {"description": "Categories"}}},
+      "post": {"tags": ["categories"], "operationId": "createCategory", "security": [{"BearerAuth": []}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CategoryInput"}}}}, "responses": {"201": {"description": "Created"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}}}
     },
     "/categories/{id}": {
       "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
-      "get": {"operationId": "getCategory", "responses": {"200": {"description": "Category"}, "404": {"description": "Not found"}}},
-      "put": {"operationId": "updateCategory", "security": [{"BearerAuth": []}], "responses": {"200": {"description": "Updated"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "Not found"}}},
-      "delete": {"operationId": "deleteCategory", "security": [{"BearerAuth": []}], "responses": {"204": {"description": "Deleted"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "Not found"}, "409": {"$ref": "#/components/responses/Conflict"}}}
+      "get": {"tags": ["categories"], "operationId": "getCategory", "responses": {"200": {"description": "Category"}, "404": {"description": "Not found"}}},
+      "put": {"tags": ["categories"], "operationId": "updateCategory", "security": [{"BearerAuth": []}], "responses": {"200": {"description": "Updated"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "Not found"}}},
+      "delete": {"tags": ["categories"], "operationId": "deleteCategory", "security": [{"BearerAuth": []}], "responses": {"204": {"description": "Deleted"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "Not found"}, "409": {"$ref": "#/components/responses/Conflict"}}}
     },
     "/products": {
-      "get": {"operationId": "listProducts", "parameters": [{"name": "name", "in": "query", "schema": {"type": "string"}}, {"name": "categoryId", "in": "query", "schema": {"type": "string", "format": "uuid"}}, {"name": "available", "in": "query", "schema": {"type": "boolean"}}, {"name": "deleted", "in": "query", "schema": {"type": "boolean"}}, {"name": "page", "in": "query", "schema": {"type": "integer", "minimum": 1, "default": 1}}, {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 20, "default": 20}}], "responses": {"200": {"description": "Product page"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}}},
-      "post": {"operationId": "createProduct", "security": [{"BearerAuth": []}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProductInput"}}}}, "responses": {"201": {"description": "Created"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "422": {"$ref": "#/components/responses/UnprocessableEntity"}}}
+      "get": {"tags": ["products"], "operationId": "listProducts", "parameters": [{"name": "name", "in": "query", "schema": {"type": "string"}}, {"name": "categoryId", "in": "query", "schema": {"type": "string", "format": "uuid"}}, {"name": "available", "in": "query", "schema": {"type": "boolean"}}, {"name": "deleted", "in": "query", "schema": {"type": "boolean"}}, {"name": "page", "in": "query", "schema": {"type": "integer", "minimum": 1, "default": 1}}, {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 20, "default": 20}}], "responses": {"200": {"description": "Product page"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}}},
+      "post": {"tags": ["products"], "operationId": "createProduct", "security": [{"BearerAuth": []}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProductInput"}}}}, "responses": {"201": {"description": "Created"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "422": {"$ref": "#/components/responses/UnprocessableEntity"}}}
     },
     "/products/{id}": {
       "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
-      "get": {"operationId": "getProduct", "responses": {"200": {"description": "Product"}, "404": {"description": "Not found"}}},
-      "put": {"operationId": "updateProduct", "security": [{"BearerAuth": []}], "responses": {"200": {"description": "Updated"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "Not found"}, "422": {"$ref": "#/components/responses/UnprocessableEntity"}}},
-      "delete": {"operationId": "deleteProduct", "security": [{"BearerAuth": []}], "responses": {"204": {"description": "Soft deleted"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "Not found"}}}
+      "get": {"tags": ["products"], "operationId": "getProduct", "responses": {"200": {"description": "Product"}, "404": {"description": "Not found"}}},
+      "put": {"tags": ["products"], "operationId": "updateProduct", "security": [{"BearerAuth": []}], "responses": {"200": {"description": "Updated"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "Not found"}, "422": {"$ref": "#/components/responses/UnprocessableEntity"}}},
+      "delete": {"tags": ["products"], "operationId": "deleteProduct", "security": [{"BearerAuth": []}], "responses": {"204": {"description": "Soft deleted"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"description": "Not found"}}}
     },
     "/": {
       "get": {
+        "tags": ["auth"],
         "operationId": "getRoot",
         "summary": "API health response",
         "responses": {
