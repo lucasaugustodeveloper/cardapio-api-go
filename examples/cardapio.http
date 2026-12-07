@@ -1,0 +1,150 @@
+@baseUrl = http://localhost:3035
+@origin = http://localhost:5173
+@demoEmail = demo@cardapio.local
+@demoPassword = CardapioDemo2026!
+@waiterEmail = waiter@example.local
+@waiterPassword = WaiterDemo2026!
+
+### Raiz e versão
+GET {{baseUrl}}/
+
+### Login de desenvolvimento (o cliente HTTP mantém o cookie refresh_token)
+# Antes, execute: go run ./cmd/seed
+# @name login
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{demoEmail}}",
+  "password": "{{demoPassword}}"
+}
+
+### Renovar access token (reutiliza o cookie do login)
+POST {{baseUrl}}/auth/refresh
+Origin: {{origin}}
+
+### Logout (envia o cookie e o cliente o remove após 204)
+POST {{baseUrl}}/auth/logout
+Origin: {{origin}}
+
+### Login para iniciar os exemplos autenticados seguintes
+# @name loginAgain
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{demoEmail}}",
+  "password": "{{demoPassword}}"
+}
+
+### Consultar categorias
+GET {{baseUrl}}/categories
+
+### Consultar produtos com filtro, página e limite
+# O seed cria um produto público. A variável abaixo é usada pelos fluxos de pedido.
+# @name products
+GET {{baseUrl}}/products?name=caf%C3%A9&available=true&page=1&limit=10
+
+### Criar pedido avulso
+# @name standaloneOrder
+POST {{baseUrl}}/orders
+Content-Type: application/json
+
+{
+  "customerName": "Cliente HTTP",
+  "items": [
+    { "productId": "{{products.response.body.$.items[0].id}}", "quantity": 2 }
+  ]
+}
+
+### Consultar tracking do pedido avulso
+GET {{baseUrl}}/orders/{{standaloneOrder.response.body.$.id}}/tracking
+X-Order-Tracking-Token: {{standaloneOrder.response.body.$.trackingToken}}
+
+### Criar uma mesa para o fluxo QR
+# @name createTable
+POST {{baseUrl}}/tables
+Authorization: Bearer {{loginAgain.response.body.$.accessToken}}
+Content-Type: application/json
+
+{ "label": "Mesa criada pelo exemplo HTTP" }
+
+### Entrar na mesa
+# Copie somente o token ao final de createTable.menuUrl para @tableToken.
+@tableToken = cole-aqui-o-token-da-menuUrl
+# @name joinTable
+POST {{baseUrl}}/table-order-sessions
+Content-Type: application/json
+
+{
+  "tableToken": "{{tableToken}}",
+  "name": "Cliente QR"
+}
+
+### Ler a sessão e sua revisão atual
+# O ingresso já incrementa a revisão; use este ETag em If-Match.
+# @name readSession
+GET {{baseUrl}}/table-order-sessions/{{joinTable.response.body.$.sessionId}}
+X-Table-Participant-Token: {{joinTable.response.body.$.participantToken}}
+
+### Adicionar produto à cesta
+# @name addBasketItem
+POST {{baseUrl}}/table-order-sessions/{{joinTable.response.body.$.sessionId}}/items
+X-Table-Participant-Token: {{joinTable.response.body.$.participantToken}}
+If-Match: {{readSession.response.headers.ETag}}
+Content-Type: application/json
+
+{
+  "productId": "{{products.response.body.$.items[0].id}}",
+  "quantity": 1,
+  "observation": "Sem açúcar"
+}
+
+### Enviar cesta como pedido individual
+# @name sendBasket
+POST {{baseUrl}}/table-order-sessions/{{joinTable.response.body.$.sessionId}}/orders
+X-Table-Participant-Token: {{joinTable.response.body.$.participantToken}}
+If-Match: {{addBasketItem.response.headers.ETag}}
+
+### Consultar conta como participante
+GET {{baseUrl}}/table-order-sessions/{{joinTable.response.body.$.sessionId}}/account
+X-Table-Participant-Token: {{joinTable.response.body.$.participantToken}}
+
+### Solicitar fechamento após a cesta ser enviada e ficar vazia
+POST {{baseUrl}}/table-order-sessions/{{joinTable.response.body.$.sessionId}}/close-request
+X-Table-Participant-Token: {{joinTable.response.body.$.participantToken}}
+
+### Criar WAITER para concluir o fechamento como equipe
+# @name createWaiter
+POST {{baseUrl}}/team-members
+Authorization: Bearer {{loginAgain.response.body.$.accessToken}}
+Content-Type: application/json
+
+{
+  "name": "Garçom HTTP",
+  "email": "{{waiterEmail}}",
+  "password": "{{waiterPassword}}",
+  "role": "WAITER"
+}
+
+### Login do WAITER
+# @name waiterLogin
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{waiterEmail}}",
+  "password": "{{waiterPassword}}"
+}
+
+### Listar solicitações de fechamento como WAITER
+GET {{baseUrl}}/tables/account-close-requests
+Authorization: Bearer {{waiterLogin.response.body.$.accessToken}}
+
+### Consultar a conta ativa da mesa como WAITER
+GET {{baseUrl}}/tables/{{createTable.response.body.$.id}}/account
+Authorization: Bearer {{waiterLogin.response.body.$.accessToken}}
+
+### Fechar a conta solicitada como WAITER
+POST {{baseUrl}}/tables/{{createTable.response.body.$.id}}/account/close
+Authorization: Bearer {{waiterLogin.response.body.$.accessToken}}

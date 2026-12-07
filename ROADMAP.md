@@ -209,21 +209,21 @@ Cada caixa representa um resultado independente. Uma tarefa só deve ser marcada
 
 ## Fase 9 — Seed, exemplos, documentação e deploy
 
-- [ ] Implementar seed repetível para ambiente local. **Aceite:** execuções repetidas não duplicam entidades necessárias.
-- [ ] Criar usuário demonstrativo e credenciais locais especificadas. **Aceite:** seed é recusado em produção e README alerta sobre credenciais previsíveis.
-- [ ] Criar dados demonstrativos de categoria/produto/mesa/sessão/pedido. **Aceite:** exemplos HTTP podem executar fluxos sem IDs manuais não documentados.
-- [ ] Atualizar arquivo `.http` com chamada à raiz. **Aceite:** chamada funciona com endereço de desenvolvimento.
-- [ ] Adicionar exemplo HTTP de login com cookie jar. **Aceite:** refresh/logout reutilizam cookie corretamente.
-- [ ] Adicionar exemplo HTTP de consulta de catálogo. **Aceite:** demonstra paginação e filtros.
-- [ ] Adicionar exemplo HTTP de fluxo de pedido avulso e tracking. **Aceite:** token de tracking é usado no header correto.
-- [ ] Adicionar exemplo HTTP de fluxo QR, cesta e pedido individual. **Aceite:** usa token QR e token do participante nos pontos corretos.
-- [ ] Adicionar exemplo HTTP de solicitação e fechamento de conta. **Aceite:** demonstra perfil WAITER e estados necessários.
-- [ ] Atualizar OpenAPI com esquemas de segurança Bearer, cookies e headers de tokens. **Aceite:** consumidores conseguem identificar credenciais por endpoint.
-- [ ] Atualizar documentação de instalação e variáveis. **Aceite:** todos os nomes, defaults e validações correspondem à aplicação.
-- [ ] Documentar aplicação de migrations no deploy. **Aceite:** deploy aplica migrations antes de iniciar código novo.
-- [ ] Documentar deploy de produção e configuração CORS/cookies. **Aceite:** instruções cobrem HTTPS, Secure e SameSite.
-- [ ] Atualizar `README.md` para remover afirmações de scaffold quando os recursos forem entregues. **Aceite:** README lista somente capacidades existentes.
-- [ ] Atualizar `docs/TASKS.md` de acordo com funcionalidades entregues. **Aceite:** sem divergência entre checklist macro e roadmap.
+- [x] Implementar seed repetível para ambiente local. **Aceite:** execuções repetidas não duplicam entidades necessárias. Evidência: `internal/seed/seed_test.go` executa o seed duas vezes e confere unicidade no PostgreSQL.
+- [x] Criar usuário demonstrativo e credenciais locais especificadas. **Aceite:** seed é recusado em produção e README alerta sobre credenciais previsíveis. Evidência: `cmd/seed/main_test.go`, teste de login em `internal/seed/seed_test.go` e seção de seed local no README.
+- [x] Criar dados demonstrativos de categoria/produto/mesa/sessão/pedido. **Aceite:** exemplos HTTP podem executar fluxos sem IDs manuais não documentados. Evidência: `internal/seed/seed_test.go` confere os registros e relacionamentos principais.
+- [x] Atualizar arquivo `.http` com chamada à raiz. **Aceite:** chamada funciona com endereço de desenvolvimento. Evidência: `examples/cardapio.http` usa `http://localhost:3035`.
+- [x] Adicionar exemplo HTTP de login com cookie jar. **Aceite:** refresh/logout reutilizam cookie corretamente. Evidência: sequência de login, refresh e logout em `examples/cardapio.http` e `TestRefreshAndLogoutReuseRotatedCookieThroughHTTPJar`.
+- [x] Adicionar exemplo HTTP de consulta de catálogo. **Aceite:** demonstra paginação e filtros. Evidência: `GET /products` em `examples/cardapio.http` inclui name, available, page e limit.
+- [x] Adicionar exemplo HTTP de fluxo de pedido avulso e tracking. **Aceite:** token de tracking é usado no header correto. Evidência: `standaloneOrder` referencia ID e token no header `X-Order-Tracking-Token` em `examples/cardapio.http`.
+- [x] Adicionar exemplo HTTP de fluxo QR, cesta e pedido individual. **Aceite:** usa token QR e token do participante nos pontos corretos. Evidência: sequência `createTable`, `joinTable`, leitura do ETag, `addBasketItem` e `sendBasket` em `examples/cardapio.http` e `TestDocumentedHTTPFlowsOnPostgres`.
+- [x] Adicionar exemplo HTTP de solicitação e fechamento de conta. **Aceite:** demonstra perfil WAITER e estados necessários. Evidência: solicitação pelo participante e consulta/fechamento com bearer WAITER em `examples/cardapio.http` e `TestDocumentedHTTPFlowsOnPostgres`.
+- [x] Atualizar OpenAPI com esquemas de segurança Bearer, cookies e headers de tokens. **Aceite:** consumidores conseguem identificar credenciais por endpoint. Evidência: `internal/httpapi/openapi.go` e teste de esquemas/operações em `internal/httpapi/router_test.go`.
+- [x] Atualizar documentação de instalação e variáveis. **Aceite:** todos os nomes, defaults e validações correspondem à aplicação. Evidência: seção de execução no `README.md` e `.env.example`.
+- [x] Documentar aplicação de migrations no deploy. **Aceite:** deploy aplica migrations antes de iniciar código novo. Evidência: seção de deploy do `README.md` descreve a aplicação síncrona antes do listener.
+- [x] Documentar deploy de produção e configuração CORS/cookies. **Aceite:** instruções cobrem HTTPS, Secure e SameSite. Evidência: seção de deploy do `README.md`.
+- [x] Atualizar `README.md` para remover afirmações de scaffold quando os recursos forem entregues. **Aceite:** README lista somente capacidades existentes. Evidência: as instruções documentam recursos implementados e comandos locais.
+- [x] Atualizar `docs/TASKS.md` de acordo com funcionalidades entregues. **Aceite:** sem divergência entre checklist macro e roadmap. Evidência: detalhamento F7.1/F7.2 registra a entrega incremental da FASE 9.
 
 ## Fase 10 — Verificação de equivalência e release
 

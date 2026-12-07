@@ -97,6 +97,13 @@ func TestOpenAPIDocumentDescribesRootCamelCaseAndErrorResponses(t *testing.T) {
 			Schemas map[string]struct {
 				Properties map[string]json.RawMessage `json:"properties"`
 			} `json:"schemas"`
+			SecuritySchemes map[string]struct {
+				Type         string `json:"type"`
+				Scheme       string `json:"scheme"`
+				BearerFormat string `json:"bearerFormat"`
+				In           string `json:"in"`
+				Name         string `json:"name"`
+			} `json:"securitySchemes"`
 		} `json:"components"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &document); err != nil {
@@ -164,6 +171,47 @@ func TestOpenAPIDocumentDescribesRootCamelCaseAndErrorResponses(t *testing.T) {
 	for _, schema := range []string{"LoginResponse", "TeamMember", "CreateTeamMember", "Category", "Product", "ProductPage", "PageMeta", "CreateOrder", "CreateOrderItem", "CreatedOrder", "SentTableOrder", "ConfirmedTableOrder", "Order", "OrderItem", "OrderStatusUpdate", "OrdersSummary", "ApprovalsSummary", "WaiterApprovalCount"} {
 		if _, ok := document.Components.Schemas[schema]; !ok {
 			t.Errorf("OpenAPI omits %s schema", schema)
+		}
+	}
+	for name, want := range map[string]struct{ typ, scheme, bearerFormat, in, header string }{
+		"BearerAuth":            {typ: "http", scheme: "bearer", bearerFormat: "JWT"},
+		"RefreshCookie":         {typ: "apiKey", in: "cookie", header: "refresh_token"},
+		"OrderTrackingToken":    {typ: "apiKey", in: "header", header: "X-Order-Tracking-Token"},
+		"TableParticipantToken": {typ: "apiKey", in: "header", header: "X-Table-Participant-Token"},
+	} {
+		got, ok := document.Components.SecuritySchemes[name]
+		if !ok || got.Type != want.typ || got.Scheme != want.scheme || got.BearerFormat != want.bearerFormat || got.In != want.in || got.Name != want.header {
+			t.Errorf("OpenAPI security scheme %s = %+v, want %+v", name, got, want)
+		}
+	}
+	for _, protected := range []struct{ path, method, scheme string }{
+		{"/team-members", "get", "BearerAuth"},
+		{"/auth/refresh", "post", "RefreshCookie"},
+		{"/auth/logout", "post", "RefreshCookie"},
+		{"/orders/{id}/tracking", "get", "OrderTrackingToken"},
+		{"/orders/{id}/participant-cancellation", "post", "TableParticipantToken"},
+		{"/table-order-sessions/{sessionId}", "get", "TableParticipantToken"},
+		{"/table-order-sessions/{sessionId}/items", "post", "TableParticipantToken"},
+		{"/table-order-sessions/{sessionId}/participants/me/observation", "put", "TableParticipantToken"},
+		{"/table-order-sessions/{sessionId}/items/{itemId}", "delete", "TableParticipantToken"},
+		{"/table-order-sessions/{sessionId}/leave", "post", "TableParticipantToken"},
+		{"/table-order-sessions/{sessionId}/orders", "post", "TableParticipantToken"},
+		{"/table-order-sessions/{sessionId}/confirm", "post", "TableParticipantToken"},
+		{"/table-order-sessions/{sessionId}/account", "get", "TableParticipantToken"},
+		{"/table-order-sessions/{sessionId}/close-request", "post", "TableParticipantToken"},
+	} {
+		var operation struct {
+			Security []map[string]json.RawMessage `json:"security"`
+		}
+		if err := json.Unmarshal(document.Paths[protected.path][protected.method], &operation); err != nil {
+			t.Fatalf("decode %s %s security: %v", protected.method, protected.path, err)
+		}
+		if len(operation.Security) != 1 {
+			t.Errorf("%s %s security = %#v, want %s", protected.method, protected.path, operation.Security, protected.scheme)
+			continue
+		}
+		if _, ok := operation.Security[0][protected.scheme]; !ok {
+			t.Errorf("%s %s security = %#v, want %s", protected.method, protected.path, operation.Security, protected.scheme)
 		}
 	}
 	var rootOperation struct {

@@ -1,6 +1,6 @@
 # Plano de implementação
 
-Estado em 6 de dezembro de 2026. A documentação de planejamento, F0, F1 e identidade estão concluídas. Marcar uma tarefa após verificar o resultado descrito e vincular a evidência da entrega. Os critérios de saída de cada fase estão no [roadmap](../ROADMAP.md).
+Estado em 7 de dezembro de 2026. A documentação de planejamento, F0, F1, identidade e FASE 9 estão concluídas. Marcar uma tarefa após verificar o resultado descrito e vincular a evidência da entrega. Os critérios de saída de cada fase estão no [roadmap](../ROADMAP.md).
 
 ## F0 — Base de desenvolvimento
 
@@ -50,9 +50,13 @@ Estado em 6 de dezembro de 2026. A documentação de planejamento, F0, F1 e iden
 - [x] F6.3 Implementar solicitação, fila e fechamento por WAITER. Testar cestas não vazias, bloqueio de envio, congelamento de total e disputa de fechamento. Evidência: `TestAccountCloseRequestRequiresEmptyActiveBasketsAndPreservesClosedHistoryOnPostgres`, `TestAccountOperationsAreRestrictedToWaiter`, `TestConcurrentAccountCloseRequestAndBasketSendRemainConsistentOnPostgres`.
 - [x] F6.4 Abrir nova visita na mesma mesa e verificar isolamento e consulta da conta anterior com o token correspondente. Evidência: `TestAccountCloseRequestRequiresEmptyActiveBasketsAndPreservesClosedHistoryOnPostgres`.
 
-## F7 — Entrega
+## F7 — Entrega (FASES 9–10 do roadmap)
 
-- [ ] F7.1 Consolidar seed repetível e executar exemplos HTTP dos fluxos completos.
+- [x] F7.1 Consolidar seed repetível e executar exemplos HTTP dos fluxos completos. Evidência: `internal/seed/seed_test.go` e `TestDocumentedHTTPFlowsOnPostgres` em `internal/httpapi/examples_integration_test.go`.
+- [x] F7.1a Cobrir repetibilidade do seed, credenciais locais e bloqueio em produção antes de implementá-lo. Evidência: `cmd/seed/main_test.go` e `internal/seed/seed_test.go`.
+- [x] F7.1b Implementar o comando local de seed para usuário demonstrativo, catálogo e visita com pedido. Evidência: `cmd/seed/` e `internal/seed/seed.go`.
+- [x] F7.1c Criar exemplos HTTP encadeados para login/cookie, catálogo, pedido/tracking, QR/cesta e fechamento da conta. Evidência: `examples/cardapio.http`.
 - [ ] F7.2 Comparar OpenAPI e contratos HTTP com a referência. Resolver divergências de payload, códigos de erro, headers, permissões e visibilidade.
+- [x] F7.2a Declarar esquemas OpenAPI para Bearer, cookie de refresh e tokens de tracking/participante, associados às operações correspondentes. Evidência: `internal/httpapi/openapi.go` e teste de segurança OpenAPI em `internal/httpapi/router_test.go`.
 - [ ] F7.3 Executar verificações Go, testes de integração e concorrência e registrar evidência dos critérios A1–A7.
 - [ ] F7.4 Validar build, migrations e inicialização do binário com instalação limpa e atualização de uma base com histórico.

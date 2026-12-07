@@ -38,6 +38,6 @@ Transições de pedido usam o estado esperado na condição da escrita. Para ped
 
 ## Operação e verificação
 
-O Compose local inicia somente PostgreSQL. O binário Go lê as variáveis descritas nas [regras](RULES.md) e atende em `0.0.0.0:3035` por padrão. O seed é um comando explícito de desenvolvimento. Para deploy, compilar o binário a partir do módulo Go com dependências fixadas, aplicar migrations e iniciar o serviço. Gerar OpenAPI a partir das rotas e dos tipos da implementação.
+O Compose local inicia somente PostgreSQL. O binário Go lê as variáveis descritas nas [regras](RULES.md) e atende em `0.0.0.0:3035` por padrão. `cmd/migrate` aplica explicitamente as migrations embutidas sem iniciar o servidor; `cmd/api` também aplica migrations pendentes durante o startup. O seed é um comando explícito de desenvolvimento. Para deploy, compilar o binário a partir do módulo Go com dependências fixadas, aplicar migrations e iniciar o serviço. Gerar OpenAPI a partir das rotas e dos tipos da implementação.
 
 Separar testes de regras puras (valores, estados, períodos), testes HTTP (contratos e identidades) e integração com PostgreSQL real (constraints, migrations e corridas entre transações independentes).

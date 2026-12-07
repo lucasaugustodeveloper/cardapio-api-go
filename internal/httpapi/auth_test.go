@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -12,17 +14,19 @@ import (
 )
 
 type stubAuthService struct {
-	loginErr   error
-	refreshErr error
-	logoutErr  error
-	principal  auth.Principal
-	team       []auth.TeamMember
-	created    auth.TeamMember
-	createErr  error
-	loginCalls int
-	refreshes  int
-	logouts    int
-	creates    int
+	loginErr     error
+	refreshErr   error
+	logoutErr    error
+	principal    auth.Principal
+	team         []auth.TeamMember
+	created      auth.TeamMember
+	createErr    error
+	loginCalls   int
+	refreshes    int
+	logouts      int
+	creates      int
+	refreshToken string
+	logoutToken  string
 }
 
 func (s *stubAuthService) Login(_ context.Context, email, password string) (auth.Session, error) {
@@ -34,6 +38,7 @@ func (s *stubAuthService) Login(_ context.Context, email, password string) (auth
 }
 func (s *stubAuthService) Refresh(_ context.Context, token string) (auth.Session, error) {
 	s.refreshes++
+	s.refreshToken = token
 	if token != "refresh-token" {
 		return auth.Session{}, auth.ErrInvalidRefreshToken
 	}
@@ -41,10 +46,81 @@ func (s *stubAuthService) Refresh(_ context.Context, token string) (auth.Session
 }
 func (s *stubAuthService) Logout(_ context.Context, token string) error {
 	s.logouts++
-	if token != "refresh-token" {
+	s.logoutToken = token
+	if token != "refresh-token" && token != "next-refresh-token" {
 		return auth.ErrInvalidRefreshToken
 	}
 	return s.logoutErr
+}
+
+func TestRefreshAndLogoutReuseRotatedCookieThroughHTTPJar(t *testing.T) {
+	service := &stubAuthService{}
+	server := httptest.NewServer(NewRouterWithAuth([]string{"http://localhost:5173"}, "development", "lax", service))
+	defer server.Close()
+
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("create cookie jar: %v", err)
+	}
+	client := &http.Client{Jar: jar}
+	serverURL, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatalf("parse test server URL: %v", err)
+	}
+	serverURL.Path = "/auth/refresh"
+
+	loginRequest, err := http.NewRequest(http.MethodPost, server.URL+"/auth/login", strings.NewReader(`{"email":"manager@example.com","password":"CorrectHorseBatteryStaple!"}`))
+	if err != nil {
+		t.Fatalf("create login request: %v", err)
+	}
+	loginRequest.Header.Set("Content-Type", "application/json")
+	loginResponse, err := client.Do(loginRequest)
+	if err != nil {
+		t.Fatalf("send login request: %v", err)
+	}
+	loginResponse.Body.Close()
+	if loginResponse.StatusCode != http.StatusOK {
+		t.Fatalf("login status = %d, want %d", loginResponse.StatusCode, http.StatusOK)
+	}
+	cookies := jar.Cookies(serverURL)
+	if len(cookies) != 1 || cookies[0].Name != "refresh_token" || cookies[0].Value != "refresh-token" {
+		t.Fatalf("cookie jar after login = %#v, want initial refresh cookie", cookies)
+	}
+
+	refreshRequest, err := http.NewRequest(http.MethodPost, server.URL+"/auth/refresh", nil)
+	if err != nil {
+		t.Fatalf("create refresh request: %v", err)
+	}
+	refreshRequest.Header.Set("Origin", "http://localhost:5173")
+	refreshResponse, err := client.Do(refreshRequest)
+	if err != nil {
+		t.Fatalf("send refresh request: %v", err)
+	}
+	refreshResponse.Body.Close()
+	if refreshResponse.StatusCode != http.StatusOK || service.refreshToken != "refresh-token" {
+		t.Fatalf("refresh status=%d token=%q, want 200 using the login cookie", refreshResponse.StatusCode, service.refreshToken)
+	}
+	cookies = jar.Cookies(serverURL)
+	if len(cookies) != 1 || cookies[0].Value != "next-refresh-token" {
+		t.Fatalf("cookie jar after refresh = %#v, want rotated refresh cookie", cookies)
+	}
+
+	logoutRequest, err := http.NewRequest(http.MethodPost, server.URL+"/auth/logout", nil)
+	if err != nil {
+		t.Fatalf("create logout request: %v", err)
+	}
+	logoutRequest.Header.Set("Origin", "http://localhost:5173")
+	logoutResponse, err := client.Do(logoutRequest)
+	if err != nil {
+		t.Fatalf("send logout request: %v", err)
+	}
+	logoutResponse.Body.Close()
+	if logoutResponse.StatusCode != http.StatusNoContent || service.logoutToken != "next-refresh-token" {
+		t.Fatalf("logout status=%d token=%q, want 204 using the rotated cookie", logoutResponse.StatusCode, service.logoutToken)
+	}
+	if cookies = jar.Cookies(serverURL); len(cookies) != 0 {
+		t.Fatalf("cookie jar after logout = %#v, want cleared cookie", cookies)
+	}
 }
 func (s *stubAuthService) Authenticate(_ context.Context, _ string) (auth.Principal, error) {
 	if s.principal.ID == "" {

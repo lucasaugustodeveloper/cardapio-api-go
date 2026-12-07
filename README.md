@@ -32,9 +32,39 @@ Com o Air instalado (`go install github.com/air-verse/air@latest`), rode `air` n
 
 No startup, a API valida a conexão PostgreSQL e aplica as migrations SQL embutidas no binário antes de atender requisições. Em desenvolvimento, a documentação inicial fica em `/docs` e `/docs-json`. `CORS_ORIGINS` é uma lista separada por vírgulas; em produção, informe explicitamente origens HTTPS. `AUTH_COOKIE_SAME_SITE` aceita `strict`, `lax` ou `none` (este último somente em produção com origens HTTPS).
 
+### Aplicar migrations manualmente
+
+Depois de configurar `.env`, suba o PostgreSQL local, aplique as migrations sem iniciar o servidor e então inicie a API:
+
+```sh
+docker compose up -d postgres
+go run ./cmd/migrate
+go run ./cmd/api
+```
+
+O comando aplica as migrações SQL embutidas em `migrations/` uma única vez e pode ser repetido com segurança. Para aplicar em produção antes do deploy, forneça a URL de produção:
+
+```sh
+DATABASE_URL='postgres://USUARIO:SENHA@HOST:5432/BANCO?sslmode=require' go run ./cmd/migrate
+```
+
+Depois inicie a nova versão da API. O startup também verifica e aplica migrations pendentes antes de abrir o listener.
+
 ### Provisionar o OWNER local
 
 Defina `OWNER_NAME`, `OWNER_EMAIL` e `OWNER_PASSWORD` no ambiente e execute `go run ./cmd/provision-owner`. O comando aplica as migrations e cria o OWNER apenas se o email ainda não existir; execuções repetidas não alteram a conta existente. Ele recusa execução com `NODE_ENV=production`. Não use senhas demonstrativas em ambientes compartilhados.
+
+### Carregar dados demonstrativos locais
+
+Com o PostgreSQL local iniciado e `NODE_ENV=development`, execute `go run ./cmd/seed`. O comando aplica as migrations e cria, de forma repetível, o usuário `demo@cardapio.local`, uma categoria e produto, uma mesa, uma sessão e um pedido demonstrativos. Ele recusa `NODE_ENV=production`.
+
+Credenciais locais: `demo@cardapio.local` / `CardapioDemo2026!`. São previsíveis e servem somente para desenvolvimento local; nunca as use em ambientes compartilhados ou produção. As chamadas encadeadas de login, catálogo, pedido avulso, tracking, fluxo QR e fechamento da conta estão em [examples/cardapio.http](examples/cardapio.http). O cliente HTTP usa a resposta de cada requisição para preencher IDs e tokens. No fluxo QR, copie o token que aparece no fim do `menuUrl` retornado ao criar a mesa.
+
+### Deploy e migrations
+
+Antes de iniciar uma nova versão, aplique as migrations em uma etapa única do deploy, usando `go run ./cmd/migrate` ou o binário compilado de `cmd/migrate`. Em deploys com várias réplicas, conclua essa etapa antes de iniciar as réplicas. O startup de `cmd/api` também aplica migrations pendentes antes de abrir o listener. Faça backup e valide upgrades em uma cópia representativa do banco.
+
+Em produção, defina `NODE_ENV=production`, `DATABASE_URL`, um `JWT_SECRET` aleatório, `CORS_ORIGINS` com as origens HTTPS exatas e `AUTH_COOKIE_SAME_SITE` (`strict`, `lax` ou `none`; `none` exige HTTPS). A API configura o cookie de refresh como `Secure` nesse ambiente. Não execute os comandos de provisionamento local ou seed em produção.
 
 ## Verificações
 
